@@ -87,9 +87,27 @@ def _review_lines(view):
     return lines
 
 
+def _proposal_lines(view):
+    """Where the docs a review gate asks about can be read: the draft PR, and the run
+    branch for a local read. None of them is on the default branch yet."""
+    branch = view.get("review_branch")
+    if not branch:
+        return []
+    lines = [f"Review the proposal: {view['review_pr']}"] if view.get("review_pr") else []
+    lines.append(f"Locally: `git fetch && git switch {branch}`")
+    files = view.get("review_files") or []
+    lines += [f"• {name}" for name in files[:8]]
+    if len(files) > 8:
+        lines.append(f"…and {len(files) - 8} more")
+    return lines
+
+
 def gate_blocks(view):
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"*{view['gate_id']}* ({view['level']}) "
                                                                       f"in {view['run_id']}\n{view['prompt']}"}}]
+    proposal = _proposal_lines(view)
+    if proposal:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(proposal)[:2900]}})
     review = _review_lines(view)
     if review:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(review)}})

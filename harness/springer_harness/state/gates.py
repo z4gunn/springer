@@ -53,6 +53,12 @@ class GateStore:
             write_json(self.path(gate_id), gate)
         return gate
 
+    def add_context(self, gate_id, values):
+        gate = self.get(gate_id)
+        gate["content"].setdefault("context", {}).update(values)
+        write_json(self.path(gate_id), gate)
+        return gate
+
     def answer(self, gate_id, option, by, free_text=None, rule_change=None, decisions=None):
         gate = self.get(gate_id)
         content = gate["content"]

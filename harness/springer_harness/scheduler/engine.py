@@ -32,6 +32,12 @@ from .worktrees import RULINGS
 
 RETRY_NOTE_CHARS = 1500
 UNLOCK = "unlock"  # the gate option that records a config-unlock ruling
+# The gates where a person reviews proposed docs (a PRD, architecture options, design
+# directions). Their docs wait on the run branch, and the gate links to them there.
+REVIEW_GATES = ("direction-review", "taste-review", "structure-confirmation")
+# The agents whose units build code (the orchestrator's build agents and DevOps).
+BUILD_AGENTS = ("spgr-agent-backend-developer", "spgr-agent-frontend-developer", "spgr-agent-mobile-developer",
+                "spgr-agent-devops")
 
 
 def gating_note(commands):
@@ -192,6 +198,54 @@ class RunEngine:
             if dep_state["state"] != "done" and dep_state.get("pr"):
                 return dep_state["pr"]["branch"]
         return self.worktrees.default_branch()
+
+    def _cut_base(self, unit_id):
+        """The branch a unit's worktree is cut from: the run branch, so it reads what the
+        run proposed, where the PR base would be the default branch."""
+        base = self._base_for(unit_id)
+        return self.worktrees.integration_target() if base == self.worktrees.default_branch() else base
+
+    def _review_gates(self):
+        return [g for g in self.gates.all() if g["content"]["checkpoint_type"] in REVIEW_GATES
+                and not g["content"]["digest"] and not g["content"]["context"].get("retired")]
+
+    def _land(self, why):
+        """Land the run branch on the default branch, unless a review gate still waits on
+        the person. Returns True when nothing is left pending."""
+        if any(g["content"]["response"] is None for g in self._review_gates()):
+            return False
+        files, problem = self.worktrees.land_run_branch()
+        if problem:
+            self.ledger.append("run_branch_kept", branch=self.worktrees.run_branch(), reason=f"not landed: {problem}")
+            return False
+        if files:
+            self.ledger.append("run_branch_landed", branch=self.worktrees.run_branch(), why=why, files=len(files))
+            if hasattr(self.source_host, "publish"):
+                self.source_host.publish(self.project_slug, self.worktrees.default_branch())
+        return True
+
+    def _attach_review(self, gate):
+        """Point a review gate at the proposed docs: the run branch, pushed, and on
+        GitHub a draft PR, so the person reads them without the daemon's clone."""
+        files, run = self.worktrees.pending_review(), self.worktrees.run_branch()
+        if not files or not run:
+            return
+        context = {"review_branch": run, "review_files": files[:40]}
+        try:
+            if hasattr(self.source_host, "publish"):
+                self.source_host.publish(self.project_slug, run)
+            if hasattr(self.source_host, "review_pr"):
+                content = gate["content"]
+                context["review_pr"] = self.source_host.review_pr(
+                    self.project_slug, run, self.worktrees.default_branch(),
+                    f"{self.run_id}: {content['checkpoint_type'].replace('-', ' ')}",
+                    f"Proposed for gate {content['checkpoint_id']}. Nothing here is on "
+                    f"{self.worktrees.default_branch()} until the gate is answered and code is built on it.\n\n"
+                    f"{content['decision_prompt']}")
+        except Exception as exc:  # noqa: BLE001, a link is a convenience and never holds a gate
+            self.ledger.append("review_link_failed", gate_id=gate["content"]["checkpoint_id"],
+                               detail=f"{type(exc).__name__}: {exc}"[:300])
+        self.gates.add_context(gate["content"]["checkpoint_id"], context)
 
     def open_units(self):
         return [self.units.state(u) for u in self.units.ids()]
@@ -370,6 +424,9 @@ class RunEngine:
     def _opened(self, unit_id, pr):
         """On GitHub the session opened the PR and reports its number. On the local host
         the harness opens the change, and a retry reuses the change its branch has."""
+        # A PR targets the default branch, so the run's docs land first and its diff is
+        # the unit's own change.
+        self._land("a pull request opened")
         if pr.get("number") is not None or not hasattr(self.source_host, "open"):
             return pr
         # The harness picks the base. A session reports the branch it started on, which is
@@ -515,7 +572,7 @@ class RunEngine:
         if reason is None:
             self.ledger.append("artifact_integrated", unit_id=unit_id, branch=self.worktrees.branch(unit_id))
             if hasattr(self.source_host, "publish"):
-                self.source_host.publish(self.project_slug, self.worktrees.default_branch())
+                self.source_host.publish(self.project_slug, self.worktrees.integration_target())
         elif reason != "nothing to integrate":
             self.ledger.append("worktree_kept", unit_id=unit_id, path=str(self.worktrees.path(unit_id)),
                                reason=f"not integrated: {reason}")
@@ -569,9 +626,11 @@ class RunEngine:
                                                              "unit continues with those files editable."}] + options
         # Check runs again after a crash, so the same request must not open two gates.
         if not any(g["content"]["context"].get("gate_request") == key for g in self.gates.all()):
-            self.gates.open(request["checkpoint_type"], "L3", [unit_id], request["decision_prompt"], options,
-                            artifact_ref=request.get("artifact_ref") or "none", decisions=decisions or None,
-                            context=context)
+            gate = self.gates.open(request["checkpoint_type"], "L3", [unit_id], request["decision_prompt"], options,
+                                   artifact_ref=request.get("artifact_ref") or "none", decisions=decisions or None,
+                                   context=context)
+            if request["checkpoint_type"] in REVIEW_GATES:
+                self._attach_review(gate)
         self.units.transition(unit_id, "blocked", f"waiting on a gate: {request['decision_prompt']}")
         return True
 
@@ -949,11 +1008,12 @@ class RunEngine:
         write_json(self._keys_path(), self.keys)
         self.cycles.plan(cycle_id, batch.phase, routed, batch.rationale, batch.next_phase)
         for draft in batch.gates:
-            self.gates.open(draft.checkpoint_type, draft.level, [self.keys[k] for k in draft.holds], draft.prompt,
-                            [dict(o) for o in draft.options] or START_OPTIONS,
-                            artifact_ref=draft.artifact_ref, decisions=[dict(d) for d in draft.decisions] or None,
-                            context={"design_session": draft.checkpoint_type in ("direction-review", "taste-review",
-                                                                                 "structure-confirmation")})
+            gate = self.gates.open(draft.checkpoint_type, draft.level, [self.keys[k] for k in draft.holds], draft.prompt,
+                                   [dict(o) for o in draft.options] or START_OPTIONS,
+                                   artifact_ref=draft.artifact_ref, decisions=[dict(d) for d in draft.decisions] or None,
+                                   context={"design_session": draft.checkpoint_type in REVIEW_GATES})
+            if draft.checkpoint_type in REVIEW_GATES:
+                self._attach_review(gate)
 
     # --- step 9: dispatch ---
 
@@ -974,7 +1034,14 @@ class RunEngine:
             if problem:
                 self.ledger.append("environment_degraded", detail=f"no venv for schemas/validate.py: {problem}")
             self._venv_ready = problem is None
-        path, branch = self.worktrees.claim(unit_id, self._base_for(unit_id))
+        if self._spec(unit_id)["agent"] in BUILD_AGENTS and any(
+                g["content"]["response"] is not None for g in self._review_gates()):
+            # Code is about to be built on what the person reviewed.
+            self._land("a build unit started")
+        if self.worktrees.review_base() is None and self.worktrees.run_branch():
+            self.ledger.append("run_branch_kept", branch=self.worktrees.run_branch(),
+                               reason=f"not brought up to {self.worktrees.default_branch()}")
+        path, branch = self.worktrees.claim(unit_id, self._cut_base(unit_id))
         self.ledger.append("worktree_claimed", unit_id=unit_id, path=str(path), branch=branch)
         self.units.transition(unit_id, "running", "claimed")
         self._spawn(unit_id, self.units.state(unit_id))
@@ -999,7 +1066,7 @@ class RunEngine:
         commit so a retry or a sibling unit does not run a slow check twice. None when
         the base cannot be resolved, and then a failure is the unit's, as before."""
         done = subprocess.run(["git", "-C", str(self.project_path), "rev-parse", "--verify", "--quiet",
-                               f"{self._base_for(unit_id)}^{{commit}}"], capture_output=True, text=True)
+                               f"{self._cut_base(unit_id)}^{{commit}}"], capture_output=True, text=True)
         sha = done.stdout.strip()
         if done.returncode or not sha:
             return None
@@ -1025,7 +1092,7 @@ class RunEngine:
     def _lands_nothing(self, unit_id, result):
         """True for a unit that is not a pull request and has no commits past its base."""
         return result.outcome != "pr" and self.worktrees.path(unit_id).exists() \
-            and not self.worktrees.own_commits(unit_id, self._base_for(unit_id))
+            and not self.worktrees.own_commits(unit_id, self._cut_base(unit_id))
 
     PRODUCT_RECORDED = ".product-recorded"
 
@@ -1101,6 +1168,7 @@ class RunEngine:
             self.close_stories()
             if self._held_for_release():
                 return
+            self._land("the run completed")
             self.cycles.complete_run()
 
     def _complete_with_no_work(self):

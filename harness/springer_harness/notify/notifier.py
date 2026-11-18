@@ -102,6 +102,8 @@ def gate_view(project, run_id, content):
         "options": [{"option": o["option"], "consequence": o.get("consequence", ""),
                      "recommended": bool(o.get("recommended_because"))} for o in content["options"]],
         "review": context.get("review"), "findings": summarize_findings(context.get("findings") or []),
+        "review_pr": context.get("review_pr"), "review_branch": context.get("review_branch"),
+        "review_files": context.get("review_files") or [],
         # A gate with decisions to fill in is answered through the form, not one tap.
         "answerable": not content.get("decisions"),
         "response": content.get("response"), "retired": bool(context.get("retired")),
