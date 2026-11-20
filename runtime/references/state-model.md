@@ -147,6 +147,7 @@ events.jsonl keeps its current line format and its existing event names (agent_d
 | restacked, restack_failed | unit_id, pr, and onto or detail. After a squash merge, a stacked branch keeps only its own commits |
 | tick_failed | detail, written once per distinct error so a stalled run is visible in its ledger |
 | tick_stalled | count, detail, written when a run's tick fails three times in a row, so a person hears of it at once |
+| check_failed | unit_id, detail, written once when a unit's Check raises. The rest of the tick goes on, and three identical failures block the unit with a gate |
 | check_warning | unit_id, detail. A test command exited 0 with a count the harness cannot read, so the unit passed at L2 and its merge waits on a person rather than spending a retry |
 | release_started | sha, by, reason, command. A person said go at the production-release gate or with /springer release |
 | release_finished, release_failed | sha, by, exit_code, detail (the output tail). A refusal before the command runs (a dirty checkout) is a release_failed with no exit code |

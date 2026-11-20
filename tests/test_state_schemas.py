@@ -110,6 +110,7 @@ DAEMON_EVENTS = {
     "restack_failed": {"unit_id": "U-0412", "pr": 7, "detail": "CONFLICT"},
     "tick_failed": {"detail": "RuntimeError: boom"},
     "tick_stalled": {"count": 3, "detail": "RuntimeError: boom"},
+    "check_failed": {"unit_id": "U-0412", "detail": "GitHubError: git push failed"},
     "gate_answered": {"gate_id": "G-0001", "response": "approve", "by": "human"},
     "merge": {"unit_id": "U-0412", "pr": 7, "sha": "abc"},
     "retrieval": {"unit_id": "U-0412", "record_ids": ["adr-1"]},

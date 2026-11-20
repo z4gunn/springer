@@ -339,7 +339,28 @@ class RunEngine:
         for state in self.units.by_state("returned"):
             self.units.transition(state["unit_id"], "checking", "check began")
         for state in self.units.by_state("checking"):
-            self._check_one(state)
+            try:
+                self._check_one(state)
+            except Exception as exc:  # noqa: BLE001, one unit's error must not stall the run
+                self._check_failed(state["unit_id"], exc)
+
+    CHECK_FAILURES_TO_BLOCK = 3
+
+    def _check_failed(self, unit_id, exc):
+        """A Check that raises (a refused push, say) once took the whole tick down with it,
+        so approved merges behind it waited a day. The unit is retried on the next tick,
+        and after three identical failures it is blocked, which opens a gate a person sees."""
+        detail = f"{type(exc).__name__}: {exc}"[-400:]
+        errors = self.__dict__.setdefault("_check_errors", {})
+        last, count = errors.get(unit_id, (None, 0))
+        count = count + 1 if last == detail else 1
+        errors[unit_id] = (detail, count)
+        if count == 1:
+            self.ledger.append("check_failed", unit_id=unit_id, detail=detail)
+        if count >= self.CHECK_FAILURES_TO_BLOCK:
+            errors.pop(unit_id, None)
+            self._block(unit_id, self.units.state(unit_id),
+                        f"Check failed {count} times in a row with the same error: {detail}")
 
     def _check_one(self, state):
         unit_id = state["unit_id"]
@@ -426,7 +447,13 @@ class RunEngine:
                                   and self.settings()["ci_signal"] in ("receipts", "both"))
         warnings = self.gating_runs.warnings(session_dir) if gating else []
         if warnings and result.status == "pass":
-            self.ledger.append("check_warning", unit_id=unit_id, detail="; ".join(warnings))
+            # A tick that fails after Check runs it again. Once per session is enough:
+            # one wedged unit wrote the same warning 13,104 times.
+            detail, seen = "; ".join(warnings), session_dir / "check" / ".warned"
+            if not (seen.exists() and seen.read_text() == detail):
+                self.ledger.append("check_warning", unit_id=unit_id, detail=detail)
+                if seen.parent.is_dir():
+                    seen.write_text(detail)
         return hold_for_person(result, warnings)
 
     # --- review ---
@@ -1033,13 +1060,14 @@ class RunEngine:
             return None
         cache = self.worktrees.root / "_base" / f"{sha}.json"
         worktrees = self.worktrees
+        donor = self.worktrees.path(unit_id)
 
         def at_base(command):
             known = read_json(cache)
             known = known if isinstance(known, dict) else {}
             key = command["command"]
             if key not in known:
-                path = worktrees.scratch_at(sha)
+                path = worktrees.scratch_at(sha, donor=donor if donor.exists() else None)
                 if path is None:
                     return None
                 try:

@@ -218,7 +218,7 @@ class Worktrees:
                     found.append(rel)
         return found
 
-    def scratch_at(self, sha):
+    def scratch_at(self, sha, donor=None):
         """A detached worktree at sha with the project's node_modules and carried ignored
         files, for running a gating command on a unit's base. Without the same files the
         unit had, the base fails for a reason the unit's change did not cause, and that
@@ -229,9 +229,30 @@ class Worktrees:
             path.parent.mkdir(parents=True, exist_ok=True)
             if _git(self.project, "worktree", "add", "--quiet", "--detach", str(path), sha).returncode:
                 return None
-        self._provide_node_modules(path)
+        if not self._provide_node_modules(path) and donor:
+            self._borrow_node_modules(path, donor)
         self._carry_ignored(path)
         return path
+
+    def _borrow_node_modules(self, path, donor):
+        """When the person's checkout is on another lockfile, the base has nothing to clone
+        from, and every npm check failed there for want of eslint or vitest. The unit's own
+        tree, on the same lockfile, has what its session installed. Returns True on success."""
+        path, donor = Path(path), Path(donor)
+        lock, theirs = path / "package-lock.json", donor / "package-lock.json"
+        if not (lock.is_file() and theirs.is_file() and (donor / "node_modules").is_dir()) \
+                or lock.read_bytes() != theirs.read_bytes():
+            return False
+        clone = ["cp", "-cR"] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto"]
+        for source in [donor / "node_modules", *sorted(donor.glob("*/node_modules")), *sorted(donor.glob("*/*/node_modules"))]:
+            if "node_modules" in source.relative_to(donor).parts[:-1]:
+                continue
+            target = path / source.relative_to(donor)
+            if target.exists() or not target.parent.is_dir():
+                continue
+            if subprocess.run([*clone, str(source), str(target)], capture_output=True).returncode:
+                shutil.rmtree(target, ignore_errors=True)
+        return (path / "node_modules").exists()
 
     def drop_scratch(self, path):
         """A scratch tree holds only the base's code and what a command built in it."""

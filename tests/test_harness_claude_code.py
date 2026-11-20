@@ -344,6 +344,38 @@ class MechanicalCheckTest(FakeBinCase):
         self.assertIn("No module named 'springer_no_such_module'", detail)
         self.assertNotIn("fails on the base too", detail)
 
+    def test_a_base_that_cannot_run_never_excuses_a_real_failure(self):
+        """The base checkout had no node_modules, so eslint was not found there, and a
+        unit's real lint error passed as a broken check that tested nothing."""
+        self.write(**self.PR)
+        lint = {"name": "lint", "kind": "check", "command": "python3 -c \"import sys; print('1 error'); sys.exit(1)\""}
+        result = self.check([lint], baseline=lambda c: "sh: eslint: command not found\n")
+        self.assertEqual((result.status, result.failure_class), ("fail", "defect"))
+        self.assertIn("1 error", result.detail)
+
+    def test_a_base_checkout_borrows_the_unit_s_node_modules_on_the_same_lockfile(self):
+        from springer_harness.scheduler.worktrees import Worktrees
+        (self.project / "package-lock.json").write_text('{"lockfileVersion": 3}')
+        subprocess.run(["git", "-C", str(self.project), "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.project), "commit", "-qm", "lock"], check=True, capture_output=True)
+        base = subprocess.run(["git", "-C", str(self.project), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        donor = self.root / "unit"
+        (donor / "node_modules" / ".bin").mkdir(parents=True)
+        (donor / "node_modules" / ".bin" / "eslint").write_text("#!/bin/sh\n")
+        (donor / "package-lock.json").write_text('{"lockfileVersion": 3}')
+        elsewhere = self.root / "person"
+        elsewhere.mkdir()
+        (elsewhere / "package-lock.json").write_text('{"lockfileVersion": 2}')
+        worktrees = Worktrees(self.root / "home", "acme", self.project, "acme-1", local=elsewhere)
+        scratch = worktrees.scratch_at(base, donor=donor)
+        self.assertTrue((scratch / "node_modules" / ".bin" / "eslint").exists())
+        worktrees.drop_scratch(scratch)
+        (donor / "package-lock.json").write_text('{"lockfileVersion": 9}')
+        scratch = worktrees.scratch_at(base, donor=donor)
+        self.assertFalse((scratch / "node_modules").exists(), "a different lockfile lends nothing")
+        worktrees.drop_scratch(scratch)
+
     def write(self, **result):
         (self.session / "result.json").write_text(json.dumps(result))
 
@@ -377,6 +409,66 @@ class MechanicalCheckTest(FakeBinCase):
         result = self.check()
         self.assertEqual(result.failure_class, "defect")
         self.assertIn("prd.json", result.detail)
+
+
+class LeasedPushTest(unittest.TestCase):
+    """A restack rewrote a stacked unit's commit, origin kept the old copy, and the plain
+    push was refused as non-fast-forward on every tick for a day."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.origin = self.root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        self.project = git_project(self.root / "acme")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-qb", "unit/acme-1/U-0002")
+        self.commit("web.ts", "v1", "feat(web): page")
+        self.git("push", "-q", "origin", "unit/acme-1/U-0002")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.project), "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True)
+
+    def commit(self, name, text, message):
+        (self.project / name).write_text(text)
+        self.git("add", ".")
+        self.git("commit", "-qm", message)
+
+    def restack(self):
+        """The parent gained a fix, and the unit's own commit is replayed on top of it."""
+        self.git("checkout", "-q", "main")
+        self.commit("api.ts", "fix", "fix(api): review fixes")
+        self.git("checkout", "-q", "unit/acme-1/U-0002")
+        self.git("rebase", "-q", "main")
+        self.commit("web.ts", "v2", "fix(web): review fixes")
+
+    def push(self):
+        from springer_harness.providers.github import GitHubSourceHost
+        branch = "unit/acme-1/U-0002"
+        pushed = subprocess.run(["git", "-C", str(self.project), "push", "--quiet", "origin", branch],
+                                capture_output=True, text=True)
+        self.assertNotEqual(pushed.returncode, 0, "a plain push is refused after the rewrite")
+        return GitHubSourceHost._replace_rewritten(self.project, branch, pushed.stderr)
+
+    def test_a_rewritten_unit_branch_replaces_its_old_copy_on_origin(self):
+        self.restack()
+        self.assertTrue(self.push())
+        remote = subprocess.run(["git", "--git-dir", str(self.origin), "rev-parse", "unit/acme-1/U-0002"],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertEqual(remote, self.git("rev-parse", "HEAD").stdout.strip())
+
+    def test_a_commit_only_origin_has_is_never_overwritten(self):
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", "-b", "unit/acme-1/U-0002", str(self.origin), str(other)], check=True)
+        (other / "extra.ts").write_text("theirs")
+        subprocess.run(["git", "-C", str(other), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(other), "-c", "user.name=o", "-c", "user.email=o@o", "-c",
+                        "commit.gpgsign=false", "commit", "-qm", "theirs"], check=True)
+        subprocess.run(["git", "-C", str(other), "push", "-q", "origin", "unit/acme-1/U-0002"], check=True)
+        self.restack()
+        self.assertFalse(self.push())
 
 
 class OrchestratorTest(FakeBinCase):

@@ -42,7 +42,7 @@ class GitHubSourceHost:
         is reused, so a retry never opens a second."""
         path = self.project_path_of(project)
         pushed = _run(["git", "push", "--quiet", "-u", "origin", branch], path)
-        if pushed.returncode:
+        if pushed.returncode and not self._replace_rewritten(path, branch, pushed.stderr):
             raise GitHubError(f"git push {branch} failed: {pushed.stderr.strip()[-400:]}")
         found = json.loads(self._gh(project, "pr", "list", "--head", branch, "--state", "open",
                                     "--json", "number") or "[]")
@@ -53,6 +53,24 @@ class GitHubSourceHost:
                            "request without opening one. The unit's result.md in the run store carries "
                            "what changed and why.")
         return int(json.loads(self._gh(project, "pr", "view", branch, "--json", "number"))["number"])
+
+    @staticmethod
+    def _replace_rewritten(path, branch, error):
+        """A restack rewrites a stacked unit's commits, so origin holds the old copies and a
+        plain push is refused as non-fast-forward, which once wedged a run for a day. A
+        harness-owned unit branch is replaced, leased to the tip just fetched, but only when
+        every commit origin has is already in the local branch as an equivalent patch, so
+        nothing pushed by anyone else is lost. True when the branch was replaced."""
+        if not branch.startswith("unit/") or "non-fast-forward" not in error and "rejected" not in error:
+            return False
+        if _run(["git", "fetch", "--quiet", "origin", branch], path).returncode:
+            return False
+        tip = _run(["git", "rev-parse", f"origin/{branch}"], path).stdout.strip()
+        cherry = _run(["git", "cherry", branch, f"origin/{branch}"], path)
+        if not tip or cherry.returncode or any(line.startswith("+") for line in cherry.stdout.splitlines()):
+            return False
+        return _run(["git", "push", "--quiet", f"--force-with-lease={branch}:{tip}", "-u", "origin", branch],
+                    path).returncode == 0
 
     def merge(self, project, number):
         self._gh(project, "pr", "merge", str(number), "--squash")

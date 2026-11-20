@@ -96,6 +96,9 @@
     },
     {
       "$ref": "#/$defs/cleaned_up"
+    },
+    {
+      "$ref": "#/$defs/check_failed"
     }
   ],
   "$defs": {
@@ -1506,6 +1509,44 @@
           "description": "Branches deleted, origin/ prefixed when on the remote."
         }
       }
+    },
+    "check_failed": {
+      "type": "object",
+      "required": [
+        "detail",
+        "event",
+        "run_id",
+        "seq",
+        "ts",
+        "unit_id"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event": {
+          "const": "check_failed"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic per run."
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit_id": {
+          "type": "string",
+          "pattern": "^U-[0-9]{4,}$"
+        }
+      },
+      "description": "A unit's Check raised. The unit is retried on the next tick and blocked after three identical failures, so one unit never stalls the run."
     }
   }
 }

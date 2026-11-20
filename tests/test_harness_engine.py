@@ -146,6 +146,26 @@ class GateRequestTest(EngineCase):
         if HAVE_JSONSCHEMA:
             self.assertEqual(schema_errors("hil-checkpoint-v2", engine.gates.get(gate_id), registry()), [])
 
+    def test_a_check_that_keeps_raising_blocks_its_unit_and_not_the_run(self):
+        """A refused push raised out of Check on every tick for a day, so approved merges
+        behind it never ran and the run looked busy."""
+        engine = self.engine([batch(unit("a"))])
+        self.tick_until(engine, lambda: self.states(engine).get("U-0001") in ("checking", "done", "gated"))
+        state = engine.units.state("U-0001")
+        engine.units.save({**state, "state": "checking"})
+
+        def refused(_state):
+            raise RuntimeError("git push unit/U-0001 failed: non-fast-forward")
+        engine._check_one = refused
+        for _ in range(2):
+            engine.check()
+        self.assertEqual(self.states(engine)["U-0001"], "checking")
+        self.assertEqual(len(self.events(engine, "check_failed")), 1, "logged once, not once per tick")
+        engine.check()
+        self.assertEqual(self.states(engine)["U-0001"], "blocked")
+        gate = engine.gates.open_gates()[0]["content"]
+        self.assertIn("non-fast-forward", gate["decision_prompt"])
+
     def test_check_running_again_after_a_crash_opens_one_gate(self):
         engine = self.run_until_blocked()
         self.tick_until(engine, lambda: self.states(engine)["U-0001"] == "blocked")

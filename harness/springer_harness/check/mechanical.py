@@ -110,12 +110,18 @@ def run_gating(commands, out, cwd, warnings=None, baseline=None):
             base_tail = baseline(command)
             if base_tail is not None:
                 tail = (body.get("output_tail") or "").strip()[-OUTPUT_SHOWN // 2:]
-                missing = cannot_run(body.get("exit_code"), tail) or cannot_run(None, base_tail)
+                here, there = cannot_run(body.get("exit_code"), tail), cannot_run(None, base_tail)
+                # A base that could not run says nothing about this change, so the unit's own
+                # failure stands. A missing eslint on the base once excused a real lint error.
+                missing = here and there
+                if there and not here:
+                    base_tail = None
                 if missing:
                     warnings.append(f"{name} ({command['command']}) is a broken check: it cannot run here or on "
                                     f"the base ({missing}), so it tested nothing. Fix the command or install what "
                                     f"it needs. The merge waits on a person.")
                     continue
+            if base_tail is not None:
                 warnings.append(f"{name} ({command['command']}) fails on the base too, so it is not this "
                                 f"change's defect and the merge waits on a person. Here its output ends: {tail} "
                                 f"On the base it ends: {base_tail.strip()[-OUTPUT_SHOWN // 2:]}")
