@@ -283,11 +283,69 @@ class Worktrees:
         count = _git(self.project, "rev-list", "--count", f"{base}..{self.branch(unit_id)}").stdout.strip()
         return int(count) if count.isdigit() else 0
 
+    # --- the run branch ---
+    #
+    # A run's docs and artifacts (a PRD, architecture options, design directions) are
+    # proposals until a person reviews them, so they collect on run/<run-id> rather than
+    # the default branch. The person reads them there, on origin or in a draft PR, and
+    # they land on the default branch once code is built on them or the run ends.
+
+    def run_branch(self):
+        return f"run/{self.run_id}" if self.run_id else None
+
+    def _has(self, branch):
+        return _git(self.project, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
+
+    def pending_review(self):
+        """The files the run branch changes that the default branch does not have yet."""
+        run = self.run_branch()
+        if not run or not self._has(run):
+            return []
+        done = _git(self.project, "diff", "--name-only", f"{self.default_branch()}...{run}")
+        return [line for line in done.stdout.splitlines() if line.strip()]
+
+    def review_base(self):
+        """The run branch, made current with the default branch, as the base a unit is
+        cut from, so it reads what earlier units proposed. None when there is no run
+        branch to give, and the caller cuts from the default branch."""
+        run, main = self.run_branch(), self.default_branch()
+        if not run:
+            return None
+        if not self._has(run):
+            return run if _git(self.project, "branch", run, main).returncode == 0 else None
+        if _git(self.project, "merge-base", "--is-ancestor", main, run).returncode == 0:
+            return run
+        if not self.pending_review():
+            # Everything the run proposed is on the default branch, which has moved on.
+            old = _git(self.project, "rev-parse", run).stdout.strip()
+            new = _git(self.project, "rev-parse", main).stdout.strip()
+            return run if _git(self.project, "update-ref", f"refs/heads/{run}", new, old).returncode == 0 else None
+        _, problem = merge_off_checkout(self.project, main, run, f"chore: bring {run} up to {main}", self.root,
+                                        resolve=self._resolve_docs_index)
+        return None if problem else run
+
+    def integration_target(self):
+        run = self.run_branch()
+        return run if run and self._has(run) else self.default_branch()
+
+    def land_run_branch(self):
+        """Merge the run branch into the default branch. Returns (files, None) with the
+        files it landed, ([], None) when nothing was pending, or ([], why)."""
+        files = self.pending_review()
+        if not files:
+            return [], None
+        run = self.run_branch()
+        _, problem = merge_off_checkout(self.project, run, self.default_branch(), f"chore: land {run}", self.root,
+                                        resolve=self._resolve_docs_index,
+                                        clear=lambda error: self._clear_identical_copies(run, error))
+        return ([], problem) if problem else (files, None)
+
     def integrate(self, unit_id):
-        """Merge the unit's branch into the default branch, off the person's checkout.
-        Returns None, "nothing to integrate", or why it was refused. Their uncommitted
-        work is kept, and the merge is refused only when it would overwrite it."""
-        branch, base = self.branch(unit_id), self.default_branch()
+        """Merge the unit's branch into the run branch (the default branch when the run
+        has none), off the person's checkout. Returns None, "nothing to integrate", or
+        why it was refused. Their uncommitted work is kept, and the merge is refused only
+        when it would overwrite it."""
+        branch, base = self.branch(unit_id), self.integration_target()
         ahead = _git(self.project, "rev-list", "--count", f"{base}..{branch}").stdout.strip()
         if not ahead or ahead == "0":
             return "nothing to integrate"

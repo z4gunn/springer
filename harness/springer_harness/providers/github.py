@@ -72,6 +72,20 @@ class GitHubSourceHost:
         return _run(["git", "push", "--quiet", f"--force-with-lease={branch}:{tip}", "-u", "origin", branch],
                     path).returncode == 0
 
+    def review_pr(self, project, branch, base, title, body):
+        """Push a run branch and return the URL of its draft PR for review, opening one
+        when it has none. GitHub closes it as merged once the branch lands on base."""
+        path = self.project_path_of(project)
+        pushed = _run(["git", "push", "--quiet", "-u", "origin", branch], path)
+        if pushed.returncode:
+            raise GitHubError(f"git push {branch} failed: {pushed.stderr.strip()[-400:]}")
+        found = json.loads(self._gh(project, "pr", "list", "--head", branch, "--state", "open",
+                                    "--json", "url") or "[]")
+        if found:
+            return found[0]["url"]
+        return self._gh(project, "pr", "create", "--draft", "--base", base, "--head", branch, "--title", title,
+                        "--body", body).strip().splitlines()[-1]
+
     def merge(self, project, number):
         self._gh(project, "pr", "merge", str(number), "--squash")
         sha = json.loads(self._gh(project, "pr", "view", str(number), "--json", "mergeCommit"))["mergeCommit"]["oid"]
