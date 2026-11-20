@@ -16,6 +16,7 @@ planned before they existed) keeps the old path: its session's receipts are veri
 import json
 import re
 import shutil
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -29,9 +30,9 @@ VALIDATE = Path("schemas/validate.py")
 LEDGER_ONLY = ("runs/", "docs/")
 
 
-def _run(args, cwd, timeout=300):
+def _run(args, cwd, timeout=300, env=None):
     return subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd), capture_output=True, text=True,
-                          timeout=timeout)
+                          timeout=timeout, env={**os.environ, **env} if env else None)
 
 
 def classify(session_dir, cwd, run_dir, unit_id):
@@ -65,7 +66,7 @@ def needs_gating(result):
     return result.outcome == "pr" or not all(p.startswith(LEDGER_ONLY) for p in result.touched_paths)
 
 
-def run_gating(commands, out, cwd, warnings=None, baseline=None):
+def run_gating(commands, out, cwd, warnings=None, baseline=None, env=None):
     """Run each gating command at the worktree's head through receipt.py, writing the
     receipts under out, in order. None when every one passes, else the defect detail
     naming the first that did not, with the tail of its output. A product command is
@@ -93,7 +94,10 @@ def run_gating(commands, out, cwd, warnings=None, baseline=None):
         if command.get("count_regex"):
             args += ["--count-regex", command["count_regex"]]
         try:
-            _run([*args, "--", command["command"]], cwd, timeout=(command.get("timeout") or GATING_TIMEOUT) + 60)
+            # A product check alone gets the project's check environment (a staging
+            # account, a fixtures path). A build or test command never sees it.
+            _run([*args, "--", command["command"]], cwd, timeout=(command.get("timeout") or GATING_TIMEOUT) + 60,
+                 env=env if command["kind"] == "product" else None)
         except subprocess.TimeoutExpired:
             return f"gating command {name} ({command['command']}) did not finish"
         receipt = out / "receipts" / f"{name}.json"
