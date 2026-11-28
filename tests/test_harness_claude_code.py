@@ -74,6 +74,8 @@ if args[:2] == ["pr", "view"] and "state" in args:
     print(json.dumps({{"state": "MERGED"}})); sys.exit(0)
 if args[:2] == ["pr", "view"] and "mergeable" in args:
     print(json.dumps({{"mergeable": "CONFLICTING"}})); sys.exit(0)
+if args[:2] == ["pr", "view"] and "isDraft" in args:
+    print(json.dumps({{"isDraft": False}})); sys.exit(0)
 if args[:2] == ["pr", "view"] and "mergeCommit" in args:
     print(json.dumps({{"mergeCommit": {{"oid": "abc123"}}}})); sys.exit(0)
 if args[:2] == ["pr", "diff"]:
@@ -1149,6 +1151,25 @@ class GitHubTest(FakeBinCase):
         self.assertIn(["pr", "merge", "7", "--squash"], calls)
         self.assertIn(["pr", "edit", "8", "--base", "main"], calls)
 
+
+    def test_a_draft_pr_is_marked_ready_before_it_merges(self):
+        """An approved PR the builder opened as draft refused to merge and opened a
+        gate that a retry session could not clear."""
+        from springer_harness.providers import github
+        project = git_project(self.root / "acme")
+        host = GitHubSourceHost(lambda slug: project)
+        calls = []
+
+        def run(cmd, cwd, timeout=120):
+            calls.append(cmd[1:])
+            if "isDraft" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"isDraft": True}), "")
+            if "mergeCommit" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"mergeCommit": {"oid": "abc"}}), "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(github, "_run", side_effect=run), mock.patch.object(host, "sync"):
+            self.assertEqual(host.merge("acme", 7), "abc")
+        self.assertLess(calls.index(["pr", "ready", "7"]), calls.index(["pr", "merge", "7", "--squash"]))
 
     def test_a_failed_run_s_log_is_read_and_its_failed_jobs_rerun_once_per_run(self):
         project = git_project(self.root / "acme")

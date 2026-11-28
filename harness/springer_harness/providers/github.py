@@ -90,6 +90,10 @@ class GitHubSourceHost:
         return int(json.loads(self._gh(project, "pr", "view", branch, "--json", "number"))["number"])
 
     def merge(self, project, number):
+        """A draft refuses to merge. The merge runs only after review, receipts, CI, and
+        any gate cleared, so a PR still marked draft is marked ready here first."""
+        if json.loads(self._gh(project, "pr", "view", str(number), "--json", "isDraft")).get("isDraft"):
+            self._gh(project, "pr", "ready", str(number))
         self._gh(project, "pr", "merge", str(number), "--squash")
         sha = json.loads(self._gh(project, "pr", "view", str(number), "--json", "mergeCommit"))["mergeCommit"]["oid"]
         self.sync(project)
