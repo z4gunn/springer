@@ -41,11 +41,18 @@ def gating_note(commands):
     if not commands:
         return ""
     lines = "\n".join(f"- {c['name']} ({c['kind']}): {c['command']}" for c in commands)
-    return ("\n\nGating commands. The harness runs these itself at your branch head after you return, and "
-            "their result is the evidence the merge reads. Commit all your work before you return. Run them "
-            "yourself while you work so you return green, and take no receipt for them: the harness's run is "
-            "the receipt. A test command must print a count of tests run.\n"
-            + lines)
+    note = ("\n\nGating commands. The harness runs these itself at your branch head after you return, and "
+            "their result is the evidence the merge reads. Commit all your work before you return. Run the "
+            "test and check commands yourself while you work so you return green, and take no receipt for "
+            "them: the harness's run is the receipt. A test command must print a count of tests run.")
+    if any(c.get("kind") == "product" for c in commands):
+        # A product check signs in to staging with secrets only the harness's run gets,
+        # and a session's permissions refuse it. U-0308 returned "blocked" for exactly
+        # that, so its 15 checks never ran.
+        note += (" Do not run a product command yourself: it needs the staging account and keys the harness "
+                 "passes only to its own run. A product command you could not run is not a failure, so "
+                 "return pass when the rest of your work is done.")
+    return note + "\n" + lines
 
 def criteria_note(project_path, story_ids):
     """The acceptance criteria of the unit's stories, quoted into its brief. A pointer to

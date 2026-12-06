@@ -31,6 +31,19 @@ def unit(key, agent="spgr-agent-backend-developer", **fields):
     return UnitDraft(key=key, agent=agent, **fields)
 
 
+class GatingNoteTest(unittest.TestCase):
+    def test_a_session_is_told_to_leave_product_commands_to_the_harness(self):
+        """U-0308 ran its 15 product checks itself, was refused, and returned blocked, so
+        the harness never ran them."""
+        from springer_harness.scheduler.engine import gating_note
+        tests_only = gating_note([{"name": "unit", "kind": "test", "command": "npm test"}])
+        self.assertIn("Run the test and check commands yourself", tests_only)
+        self.assertNotIn("product command", tests_only)
+        with_product = gating_note([{"name": "team", "kind": "product", "command": "bash team.sh"}])
+        self.assertIn("Do not run a product command yourself", with_product)
+        self.assertIn("- team (product): bash team.sh", with_product)
+
+
 class TransitionTest(EngineCase):
     def test_every_edge_is_allowed_and_every_other_is_refused(self):
         engine = self.engine()
