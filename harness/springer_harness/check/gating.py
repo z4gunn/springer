@@ -23,6 +23,11 @@ from .mechanical import run_gating
 
 VERDICT = "verdict.json"
 
+# One unit's full test suite drove the load average to 20 to 40 on a 12-thread laptop,
+# and two at once timed out tests that pass alone. Gating runs share this machine-wide
+# limit across every run the daemon drives, and a unit past it waits in checking.
+SLOTS = threading.BoundedSemaphore(max(1, int(os.environ.get("SPRINGER_GATING_CONCURRENCY") or 1)))
+
 
 class GatingRuns:
     def __init__(self, env=None):
@@ -41,10 +46,16 @@ class GatingRuns:
             thread = self._threads.get(key)
             if thread and thread.is_alive():
                 return None
-            thread = threading.Thread(target=self._run, name=f"gating-{key}", daemon=True,
+            if not SLOTS.acquire(blocking=False):
+                return None
+            thread = threading.Thread(target=self._slotted, name=f"gating-{key}", daemon=True,
                                       args=(list(commands), Path(session_dir), Path(cwd), baseline, changed))
             self._threads[key] = thread
-            thread.start()
+            try:
+                thread.start()
+            except Exception:
+                SLOTS.release()
+                raise
         return None
 
     @staticmethod
@@ -62,6 +73,12 @@ class GatingRuns:
     def running(self, key):
         thread = self._threads.get(key)
         return bool(thread and thread.is_alive())
+
+    def _slotted(self, *args):
+        try:
+            self._run(*args)
+        finally:
+            SLOTS.release()
 
     def _run(self, commands, session_dir, cwd, baseline=None, changed=None):
         partial = session_dir / f".check-{uuid.uuid4().hex}"

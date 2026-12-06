@@ -965,6 +965,8 @@ class RunEngine:
         if status == "pass":
             return True
         if status == "fail":
+            if self._parent_failing(unit_id, state, number):
+                return False
             log = getattr(self.source_host, "failure_log", lambda *_: "")(self.project_slug, number) or ""
             if self._rerun_infra_failure(unit_id, state, number, log):
                 return False
@@ -979,6 +981,29 @@ class RunEngine:
             self._merge_failed(unit_id, state, number, f"PR {number} conflicts with its base, so its checks never ran")
         elif detail == NO_CHECKS:
             self._no_ci_run(unit_id, state, number)
+        return False
+
+    def _parent_failing(self, unit_id, state, number):
+        """A stacked PR carries its parent's code, so the parent's red CI is red on the
+        child too: U-0255 was sent back for U-0254's acceptance regression, a fix it
+        could not make in its own lane. While the open parent it sits on fails as well,
+        the child waits, and the parent's fix reaches it by the restack after the merge."""
+        base = (state.get("pr") or {}).get("base")
+        if not base or base == self.worktrees.default_branch():
+            return False
+        for dep in self._spec(unit_id)["dependencies"]:
+            parent = self.units.state(dep)
+            pr = parent.get("pr") or {}
+            if parent["state"] == "done" or pr.get("branch") != base or pr.get("number") is None:
+                continue
+            if self.source_host.checks(self.project_slug, pr["number"])[0] != "fail":
+                return False
+            said = (unit_id, "parent-failing", number, pr["number"])
+            if said not in self._warned:
+                self._warned.add(said)
+                self.ledger.append("ci_parent_failing", unit_id=unit_id, pr=number, parent=dep,
+                                   parent_pr=pr["number"])
+            return True
         return False
 
     def _no_ci_run(self, unit_id, state, number):

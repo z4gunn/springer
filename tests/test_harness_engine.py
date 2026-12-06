@@ -6,6 +6,7 @@ window, and a stale lock takeover, plus one canned run from plan to complete."""
 import json
 import shutil
 import subprocess
+import threading
 import time
 import unittest
 from unittest import mock
@@ -310,6 +311,24 @@ class GatingOffTheTickTest(EngineCase):
         self.assertEqual(self.states(engine)["U-0001"], "gated")
         receipt = engine.sessions("U-0001").dir("S-0001") / "check" / "receipts" / "unit.json"
         self.assertEqual(json.loads(receipt.read_text())["tests_ran"], 2)
+
+    def test_gating_runs_share_one_machine_wide_slot(self):
+        """One unit's suite drove the laptop's load to 20 to 40, and two at once timed out
+        tests that pass alone."""
+        from springer_harness.check import gating
+        release = threading.Event()
+        first, second = gating.GatingRuns(), gating.GatingRuns()
+        first._run = second._run = lambda *args: release.wait(10)
+        session = self.root / "s"
+        self.assertIsNone(first.poll("a", [], session, self.project))
+        self.assertIsNone(second.poll("b", [], session, self.project))
+        self.assertTrue(first.running("a"))
+        self.assertFalse(second.running("b"), "the second run waits for the slot")
+        release.set()
+        first._threads["a"].join(5)
+        self.assertIsNone(second.poll("b", [], session, self.project))
+        self.assertTrue(second.running("b") or not second._threads["b"].is_alive())
+        second._threads["b"].join(5)
 
     def test_a_restart_mid_check_runs_it_again_and_a_partial_receipt_is_not_evidence(self):
         counter = self.root / "ran.txt"
@@ -928,6 +947,23 @@ class MergePolicyTest(EngineCase):
                                  ("restack", "unit/U-0002", "unit/U-0001", "main"),
                                  ("restack", "unit/U-0099", "unit/U-0002", "unit/U-0002")])
         self.assertEqual(len(self.events(engine, "restacked")), 2)
+
+    def test_a_stacked_child_waits_while_its_open_parent_fails_ci_too(self):
+        """U-0255 was sent back for its parent U-0254's acceptance regression."""
+        engine = self.engine([batch(unit("a", agent="risky"), unit("b", agent="stacked", depends_on=("a",)))])
+        engine.settings = lambda: {"ci_signal": "self-hosted-actions"}
+        self.tick_until(engine, lambda: self.states(engine).get("U-0002") == "gated")
+        child = engine.units.state("U-0002")
+        child = {**child, "pr": {**child["pr"], "base": engine.units.state("U-0001")["pr"]["branch"]}}
+        engine.units.save(child)
+        self.host.check_states = {3: ("fail", "failed: acceptance"), 4: ("fail", "failed: acceptance")}
+        self.assertFalse(engine._ci_green("U-0002", child, 4))
+        self.assertFalse(engine._ci_green("U-0002", child, 4))
+        self.assertEqual(self.states(engine)["U-0002"], "gated", "the parent's failure is not the child's defect")
+        self.assertEqual(len(self.events(engine, "ci_parent_failing")), 1)
+        self.host.check_states[3] = ("pass", "green")
+        self.assertFalse(engine._ci_green("U-0002", child, 4))
+        self.assertEqual(self.states(engine)["U-0002"], "retry", "a failure of its own goes back to its builder")
 
     def test_a_child_whose_pr_opens_after_its_parent_merged_lands_on_main(self):
         """The first real stacked change reported its parent's branch as its base after
