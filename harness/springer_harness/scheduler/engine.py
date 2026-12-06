@@ -466,7 +466,7 @@ class RunEngine:
         if gating:
             # The commands run on a thread, because the tick holds the daemon lock and a
             # product check can take minutes. None leaves the unit in checking.
-            if said.status == "pass" and needs_gating(said):
+            if said.status == "pass" and needs_gating(said, gating):
                 verdict = self.gating_runs.poll((unit_id, state["sessions"][-1]), gating, session_dir,
                                                 self.worktrees.path(unit_id), self._baseline(unit_id),
                                                 self.worktrees.changed_paths(unit_id, self._base_for(unit_id)))

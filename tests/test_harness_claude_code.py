@@ -508,6 +508,17 @@ class MechanicalCheckTest(FakeBinCase):
         self.assertEqual(result.failure_class, "defect")
         self.assertIn("prd.json", result.detail)
 
+    def test_a_docs_only_sweep_with_a_product_command_still_runs_it(self):
+        """U-0308 wrote only a docs summary, so its 15 product checks were skipped and it
+        was marked done."""
+        self.write(status="pass", outcome="artifact", touched_paths=["docs/testing/sweep.md"])
+        failing = [{"name": "team", "command": "python3 -c \"raise SystemExit(3)\"", "kind": "product"}]
+        result = self.check(failing)
+        self.assertEqual((result.status, result.failure_class), ("fail", "defect"))
+        self.assertIn("team", result.detail)
+        tests_only = [{"name": "unit", "command": "python3 -c \"raise SystemExit(3)\"", "kind": "test"}]
+        self.assertEqual(self.check(tests_only).status, "pass", "a docs-only unit skips its test commands")
+
     def test_an_artifact_another_live_unit_s_agent_wrote_is_not_this_unit_s(self):
         """A security session wrote an invalid findings artifact while a builder's Check
         ran, and the builder was sent back for it."""

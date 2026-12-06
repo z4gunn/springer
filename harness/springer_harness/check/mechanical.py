@@ -61,8 +61,13 @@ GATING_TIMEOUT = 1800
 OUTPUT_SHOWN = 800
 
 
-def needs_gating(result):
-    """A PR, or code reported as an artifact, which still becomes a PR."""
+def needs_gating(result, commands=None):
+    """A PR, or code reported as an artifact, which still becomes a PR. A unit with a
+    product command runs its commands whatever it wrote: a product-check sweep writes
+    only a docs summary, and its checks are the whole point (U-0308 was marked done
+    with none of its 15 checks run)."""
+    if any(c.get("kind") == "product" for c in commands or []):
+        return True
     return result.outcome == "pr" or not all(p.startswith(LEDGER_ONLY) for p in result.touched_paths)
 
 
@@ -313,7 +318,7 @@ def mechanical_check(session_dir, cwd, run_dir, project, unit_id, started_epoch,
         detail = result.detail if has_result else f"no result.json. {evidence}"
         return replace(result, status="fail", failure_class=chosen, detail=detail.strip())
     code = not all(p.startswith(LEDGER_ONLY) for p in result.touched_paths)
-    if gating and needs_gating(result):
+    if gating and needs_gating(result, gating):
         # Run in place, for a caller with no tick to protect. The daemon runs them off
         # the tick through GatingRuns and passes none here.
         warnings = []
