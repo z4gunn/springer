@@ -192,9 +192,18 @@ class Worktrees:
         A different lockfile, or a failed clone, leaves the install to the session.
         source names another tree to clone them from, such as a unit's worktree.
         Returns True when the worktree has the root folder."""
-        path, origin = Path(path), Path(source) if source else self.local
-        lock, project_lock = path / "package-lock.json", origin / "package-lock.json"
-        if not (lock.is_file() and project_lock.is_file()) or lock.read_bytes() != project_lock.read_bytes():
+        path = Path(path)
+        lock = path / "package-lock.json"
+        if not lock.is_file():
+            return (path / "node_modules").exists()
+        # The person's checkout can lag main by months (one was 205 commits behind with an
+        # October lockfile), so a unit cut from main found no match there and a QA sweep's
+        # product checks failed on missing modules. The daemon's own clone tracks main.
+        candidates = [Path(source)] if source else list(dict.fromkeys([self.local, self.project]))
+        origin = next((c for c in candidates if (c / "package-lock.json").is_file()
+                       and (c / "package-lock.json").read_bytes() == lock.read_bytes()
+                       and (c / "node_modules").is_dir()), None)
+        if origin is None:
             return (path / "node_modules").exists()
         clone = ["cp", "-cR"] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto"]
         for rel in [Path("node_modules"), *self._package_node_modules(origin)]:

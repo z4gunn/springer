@@ -508,6 +508,16 @@ class MechanicalCheckTest(FakeBinCase):
         self.assertEqual(result.failure_class, "defect")
         self.assertIn("prd.json", result.detail)
 
+    def test_a_script_without_the_execute_bit_runs_through_bash(self):
+        from springer_harness.check.mechanical import runnable
+        script = self.project / "check.sh"
+        script.write_text("echo ok\n")
+        self.assertEqual(runnable("check.sh --fast", self.project), "bash check.sh --fast")
+        self.assertEqual(runnable("bash check.sh", self.project), "bash check.sh")
+        script.chmod(0o755)
+        self.assertEqual(runnable("check.sh", self.project), "check.sh")
+        self.assertEqual(runnable("npm test", self.project), "npm test")
+
     def test_a_docs_only_sweep_with_a_product_command_still_runs_it(self):
         """U-0308 wrote only a docs summary, so its 15 product checks were skipped and it
         was marked done."""

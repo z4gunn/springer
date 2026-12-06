@@ -162,7 +162,7 @@ def _gate(script, command, out, cwd, env=None):
     if command.get("count_regex"):
         args += ["--count-regex", command["count_regex"]]
     try:
-        _run([*args, "--", command["command"]], cwd, timeout=timeout + 60,
+        _run([*args, "--", runnable(command["command"], cwd)], cwd, timeout=timeout + 60,
              env=env if command["kind"] == "product" else None)
     except subprocess.TimeoutExpired:
         return f"gating command {name} ({command['command']}) did not finish"
@@ -170,6 +170,18 @@ def _gate(script, command, out, cwd, env=None):
         return json.loads((Path(out) / "receipts" / f"{name}.json").read_text())
     except (OSError, ValueError):
         return f"gating command {name} ({command['command']}) left no receipt"
+
+
+def runnable(text, cwd):
+    """A command that names a shell script git keeps without the execute bit fails with
+    exit 126 before it checks anything: a plan wrote some product checks as the bare
+    script path and some with bash, and the bare ones read as product failures. Such a
+    script runs through bash."""
+    first, _, rest = text.strip().partition(" ")
+    path = Path(cwd) / first
+    if first.endswith(".sh") and path.is_file() and not os.access(path, os.X_OK):
+        return f"bash {first} {rest}".rstrip()
+    return text
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -225,7 +237,7 @@ def fails_at(command, out, cwd, env=None):
     if command.get("count_regex"):
         args += ["--count-regex", command["count_regex"]]
     try:
-        _run([*args, "--", command["command"]], cwd, timeout=timeout + 60,
+        _run([*args, "--", runnable(command["command"], cwd)], cwd, timeout=timeout + 60,
              env=env if command["kind"] == "product" else None)
     except subprocess.TimeoutExpired:
         return None

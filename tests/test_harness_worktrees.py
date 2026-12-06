@@ -100,6 +100,18 @@ class CarriedIgnoredTest(unittest.TestCase):
         self.assertFalse((tree / ".worktrees").exists(), "a hidden folder is never a package")
         self.assertEqual(git(tree, "status", "--porcelain", "-uall").stdout, "")
 
+    def test_a_checkout_behind_main_falls_back_to_the_daemon_clone_s_modules(self):
+        """The person's checkout was 205 commits behind with an older lockfile, so no
+        node_modules reached a unit cut from main, and its product checks failed on
+        missing modules. The daemon's clone matched."""
+        self.modules("node_modules")
+        behind = git_project(self.project.parent / "person")
+        (behind / "package-lock.json").write_text('{"v": 0}\n')
+        (behind / "node_modules").mkdir()
+        trees = Worktrees(self.project.parent / "home2", "acme", self.project, "acme-1", local=behind)
+        tree, _ = trees.claim("U-0001", "main")
+        self.assertTrue((tree / "node_modules" / ".bin" / "tool").is_file())
+
     def test_a_retry_adds_a_package_folder_the_first_claim_missed(self):
         self.modules("node_modules")
         tree, _ = self.trees.claim("U-0001", "main")
