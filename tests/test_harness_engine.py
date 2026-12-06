@@ -802,6 +802,37 @@ class MergePolicyTest(EngineCase):
         self.assertIn("PR 1 conflicts with main", self.provider.spawned[-1].brief)
         self.assertEqual(self.host.merged, [])
 
+    def test_a_pr_with_no_ci_run_is_reopened_once_then_goes_to_a_person(self):
+        """PR 220 and PR 247 waited hours on a head GitHub started no CI run for, until a
+        person closed and reopened them."""
+        self.host.check_states = {1: ("pending", "no checks have reported yet")}
+        engine = self.actions_engine()
+        self.tick_until(engine, lambda: self.states(engine).get("U-0001") == "gated")
+        for _ in range(3):
+            engine.tick()
+        self.assertEqual(getattr(self.host, "reopened", []), [], "a fresh head gets time for its CI to start")
+        self.clock.advance(901)
+        engine.tick()
+        self.assertEqual(self.host.reopened, [1])
+        self.assertEqual(len(self.events(engine, "ci_retriggered")), 1)
+        engine.tick()
+        self.assertEqual(self.host.reopened, [1], "reopened once per head")
+        self.clock.advance(901)
+        engine.tick()
+        self.assertEqual(self.states(engine)["U-0001"], "blocked")
+        self.assertIn("no CI run", engine.gates.open_gates()[-1]["content"]["decision_prompt"])
+
+    def test_a_pr_whose_ci_starts_after_a_reopen_merges(self):
+        self.host.check_states = {1: ("pending", "no checks have reported yet")}
+        engine = self.actions_engine()
+        self.tick_until(engine, lambda: self.states(engine).get("U-0001") == "gated")
+        engine.tick()
+        self.clock.advance(901)
+        engine.tick()
+        self.assertEqual(self.host.reopened, [1])
+        self.host.check_states = {1: ("pass", "3 check(s) green")}
+        self.tick_until(engine, lambda: self.states(engine)["U-0001"] == "done")
+
     def test_a_merge_refused_for_another_reason_blocks_for_a_person(self):
         self.host.merge_errors = {1: "gh pr merge failed: branch protection"}
         engine = self.engine([batch(unit("a", agent="routine"))])
@@ -874,6 +905,29 @@ class MergePolicyTest(EngineCase):
         self.tick_until(engine, lambda: self.states(engine)["U-0002"] == "done")
         self.assertEqual(self.host.merged, [3, 4])
         self.assertEqual(self.host.retargeted, [(4, "main")])
+
+    def test_a_retarget_lands_before_the_restack_push_and_children_restack_after_their_parent(self):
+        """A restack pushed while the PR targeted its merged parent started no CI run,
+        and a grandchild left on its parent's old commits gated at L2 for the parent's
+        files."""
+        engine = self.engine([batch(unit("a", agent="risky"), unit("b", agent="stacked", depends_on=("a",)))])
+        self.tick_until(engine, lambda: self.states(engine).get("U-0002") == "gated")
+        child = engine.units.state("U-0002")
+        engine.units.save({**child, "pr": {**child["pr"], "base": "unit/U-0001"}})
+        grandchild = {**child, "unit_id": "U-0099", "pr": {"number": 9, "branch": "unit/U-0099",
+                                                            "base": child["pr"]["branch"]}}
+        engine.units.by_state = lambda *states: [engine.units.state("U-0002"), grandchild] \
+            if "gated" in states else []
+        order = []
+        engine.source_host.retarget = lambda project, number, base: order.append(("retarget", number, base))
+        engine.worktrees.restack = lambda branch, upstream, onto: order.append(("restack", branch, upstream, onto))
+        engine.units.state = (lambda real: lambda uid: {**real("U-0001"), "state": "done"}
+                              if uid == "U-0001" else real(uid))(engine.units.state)
+        engine._retarget_to_default("U-0002", engine.units.state("U-0002"))
+        self.assertEqual(order, [("retarget", 4, "main"),
+                                 ("restack", "unit/U-0002", "unit/U-0001", "main"),
+                                 ("restack", "unit/U-0099", "unit/U-0002", "unit/U-0002")])
+        self.assertEqual(len(self.events(engine, "restacked")), 2)
 
     def test_a_child_whose_pr_opens_after_its_parent_merged_lands_on_main(self):
         """The first real stacked change reported its parent's branch as its base after

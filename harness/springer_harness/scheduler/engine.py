@@ -115,6 +115,10 @@ INFRA_FAILURE = re.compile(r"heap out of memory|Reached heap limit|exit code 13[
                            r"|the job failed with every step green|a tool install step failed before anything was checked",
                            re.I)
 CI_RERUN_GRACE = 180
+# How long a PR head may sit with no CI run at all before the harness reopens the PR to
+# start one, and then before it asks a person.
+NO_CI_GRACE = 900
+NO_CHECKS = "no checks have reported yet"
 HOSTED_CI_LABEL = "springer:hosted-ci"
 
 
@@ -874,12 +878,16 @@ class RunEngine:
                 self._retarget_to_default(other["unit_id"], other)
 
     def _retarget_to_default(self, unit_id, state):
+        """The retarget goes first. A restack pushed while the PR still targeted its
+        merged parent started no CI run, and the retarget after it started none either,
+        so PR 247 waited an hour on checks that never came. Pushed after the retarget,
+        the restacked head runs CI against the base it will land on."""
         base = self.worktrees.default_branch()
-        if state["state"] == "gated" and getattr(self.source_host, "squashes", True):
-            self._restack(unit_id, state)
         self.source_host.retarget(self.project_slug, state["pr"]["number"], base)
         state = {**state, "pr": {**state["pr"], "base": base}}
         self.units.save(state)
+        if state["state"] == "gated" and getattr(self.source_host, "squashes", True):
+            self._restack(unit_id, state)
         return state
 
     def _restack(self, unit_id, state):
@@ -894,10 +902,31 @@ class RunEngine:
                                              self.worktrees.default_branch())
             if problem is None:
                 self.ledger.append("restacked", unit_id=unit_id, pr=state["pr"]["number"], onto=dep)
+                self._restack_children(state)
                 return True
             if problem not in ("nothing to restack", "a branch is missing"):
                 self.ledger.append("restack_failed", unit_id=unit_id, pr=state["pr"]["number"], detail=problem)
         return False
+
+    def _restack_children(self, parent, seen=None):
+        """A branch rewritten by a restack strands what was stacked on it: the child
+        still carries the parent's old commits, so its PR diff showed the parent's auth
+        files and PR 246, an L0 change of its own, gated at L2. Each gated child is
+        replayed onto the parent's new head, and its own children after it. A child with
+        a live session is left alone, since its worktree has the branch checked out."""
+        seen = seen if seen is not None else set()
+        branch = parent["pr"]["branch"]
+        for child in self.units.by_state("gated"):
+            pr = child.get("pr") or {}
+            if pr.get("base") != branch or child["unit_id"] in seen:
+                continue
+            seen.add(child["unit_id"])
+            problem = self.worktrees.restack(pr["branch"], branch, branch)
+            if problem is None:
+                self.ledger.append("restacked", unit_id=child["unit_id"], pr=pr.get("number"), onto=parent["unit_id"])
+                self._restack_children(child, seen)
+            elif problem not in ("nothing to restack", "a branch is missing"):
+                self.ledger.append("restack_failed", unit_id=child["unit_id"], pr=pr.get("number"), detail=problem)
 
     def _merge_failed(self, unit_id, state, number, detail):
         """A PR that conflicts with its base goes back to its builder. Any other refusal
@@ -948,7 +977,41 @@ class RunEngine:
             # The host runs no checks on a PR that conflicts with its base, so waiting
             # for them never ends. The conflict is handled as a refused merge would be.
             self._merge_failed(unit_id, state, number, f"PR {number} conflicts with its base, so its checks never ran")
+        elif detail == NO_CHECKS:
+            self._no_ci_run(unit_id, state, number)
         return False
+
+    def _no_ci_run(self, unit_id, state, number):
+        """A head GitHub started no CI run for reads as pending forever: PR 220 and the
+        four PRs stacked on it waited 18 hours, and PR 247 an hour, each until a person
+        closed and reopened it. After NO_CI_GRACE on one head the harness does that
+        once, and when the reopened PR still has no run it goes to a person."""
+        path = self.units.unit_dir(unit_id) / "ci-silence.json"
+        head = self._branch_head(state["pr"].get("branch") or "") or f"pr-{number}"
+        record = read_json(path) or {}
+        if record.get("head") != head:
+            write_json(path, {"head": head, "since": self.now(), "reopened": None})
+            return
+        if not record.get("reopened"):
+            if self.now() - record["since"] < NO_CI_GRACE:
+                return
+            if hasattr(self.source_host, "reopen"):
+                try:
+                    self.source_host.reopen(self.project_slug, number)
+                except Exception as exc:  # noqa: BLE001, a refused reopen goes to a person below
+                    self.ledger.append("ci_retrigger_failed", unit_id=unit_id, pr=number, detail=str(exc)[-300:])
+                else:
+                    write_json(path, {**record, "reopened": self.now()})
+                    self.ledger.append("ci_retriggered", unit_id=unit_id, pr=number, head=head)
+                    return
+        elif self.now() - record["reopened"] < NO_CI_GRACE:
+            return
+        minutes = int((self.now() - record["since"]) // 60)
+        tried = ", and closing and reopening it started none" if record.get("reopened") else ""
+        path.unlink(missing_ok=True)  # a retry after the person's answer waits and reopens afresh
+        self._retire_merge_gates(unit_id)
+        self._block(unit_id, state, f"PR {number} has had no CI run for {minutes} minutes{tried}. "
+                                    f"Check the workflow triggers and the runner.")
 
     def _lane(self):
         return ((read_json(self.run_dir / "run-brief.json") or {}).get("content") or {}).get("lane") or "build"

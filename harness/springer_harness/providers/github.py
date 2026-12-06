@@ -5,6 +5,7 @@ forward so the next worktree starts from what was merged."""
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -39,6 +40,12 @@ TOOL_INSTALL_STEP = re.compile(r"^(install|set ?up|download|fetch)\b", re.I)
 PROJECT_INSTALL_STEP = re.compile(r"dependenc|\bdeps\b|packages|\bnpm\b|\bpnpm\b|\byarn\b|node_modules|\bpip\b|poetry", re.I)
 
 
+# How long a conflict GitHub reports, but a local merge-tree of the same tips does not,
+# is taken for GitHub still recomputing after a push or a base move.
+STALE_CONFLICT_GRACE = 300
+NO_CHECKS = "no checks have reported yet"
+
+
 class GitHubError(RuntimeError):
     pass
 
@@ -48,6 +55,7 @@ class GitHubSourceHost:
 
     def __init__(self, project_path_of):
         self.project_path_of = project_path_of
+        self._stale_conflicts = {}
 
     def _gh(self, project, *args):
         done = _run(["gh", *args], self.project_path_of(project))
@@ -100,12 +108,42 @@ class GitHubSourceHost:
         return sha
 
     def mergeable(self, project, number):
-        """conflicting, mergeable, or unknown while GitHub is still computing it."""
+        """conflicting, mergeable, or unknown while GitHub is still computing it.
+
+        GitHub's answer lags a push or a base move: PR 244 read CONFLICTING ten seconds
+        after a restack whose local merge was clean, and its builder was sent a conflict
+        that did not exist. A conflict GitHub reports is confirmed with a local
+        merge-tree of the two origin tips, and while they merge clean the answer is
+        unknown, so the engine waits a tick. After STALE_CONFLICT_GRACE seconds on the
+        same head GitHub's word stands, so a disagreement never waits without end."""
         try:
-            value = json.loads(self._gh(project, "pr", "view", str(number), "--json", "mergeable"))["mergeable"]
+            data = json.loads(self._gh(project, "pr", "view", str(number), "--json",
+                                       "mergeable,baseRefName,headRefName,headRefOid"))
+            value = data["mergeable"]
         except (GitHubError, ValueError, KeyError):
             return "unknown"
+        if value == "CONFLICTING" and self._merges_clean(project, data):
+            key = (project, number, data.get("headRefOid"))
+            first = self._stale_conflicts.setdefault(key, time.monotonic())
+            if time.monotonic() - first < STALE_CONFLICT_GRACE:
+                return "unknown"
         return {"CONFLICTING": "conflicting", "MERGEABLE": "mergeable"}.get(value, "unknown")
+
+    def _merges_clean(self, project, data):
+        base, head = data.get("baseRefName"), data.get("headRefName")
+        if not base or not head:
+            return False
+        path = self.project_path_of(project)
+        if _run(["git", "fetch", "--quiet", "origin", base, head], path).returncode:
+            return False
+        probe = _run(["git", "merge-tree", "--write-tree", f"origin/{base}", f"origin/{head}"], path)
+        return probe.returncode == 0
+
+    def reopen(self, project, number):
+        """Close and reopen a PR. GitHub fires a pull_request run on reopen, which is the
+        one way to get CI for a head whose push or retarget started none."""
+        self._gh(project, "pr", "close", str(number))
+        self._gh(project, "pr", "reopen", str(number))
 
     def checks(self, project, number):
         """("pass" | "pending" | "fail", detail) over every check on the PR. A PR with
@@ -117,7 +155,7 @@ class GitHubSourceHost:
         except ValueError:
             return "pending", (done.stderr or "gh pr checks returned nothing").strip()[-300:]
         if not checks:
-            return "pending", "no checks have reported yet"
+            return "pending", NO_CHECKS
         failed = [c["name"] for c in checks if c.get("bucket") in ("fail", "cancel")]
         pending = any(c.get("bucket") == "pending" for c in checks)
         if failed and pending:

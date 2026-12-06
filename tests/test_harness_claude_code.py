@@ -72,8 +72,9 @@ if args[:2] == ["auth", "status"]:
     print("github.com\n  Logged in to github.com account octo (keyring)"); sys.exit(0)
 if args[:2] == ["pr", "view"] and "state" in args:
     print(json.dumps({{"state": "MERGED"}})); sys.exit(0)
-if args[:2] == ["pr", "view"] and "mergeable" in args:
-    print(json.dumps({{"mergeable": "CONFLICTING"}})); sys.exit(0)
+if args[:2] == ["pr", "view"] and any(a.startswith("mergeable") for a in args):
+    print(json.dumps({{"mergeable": "CONFLICTING", "baseRefName": os.environ.get("FAKE_BASE"),
+                      "headRefName": os.environ.get("FAKE_HEAD"), "headRefOid": "h1"}})); sys.exit(0)
 if args[:2] == ["pr", "view"] and "isDraft" in args:
     print(json.dumps({{"isDraft": False}})); sys.exit(0)
 if args[:2] == ["pr", "view"] and "mergeCommit" in args:
@@ -506,6 +507,27 @@ class MechanicalCheckTest(FakeBinCase):
         result = self.check()
         self.assertEqual(result.failure_class, "defect")
         self.assertIn("prd.json", result.detail)
+
+    def test_an_artifact_another_live_unit_s_agent_wrote_is_not_this_unit_s(self):
+        """A security session wrote an invalid findings artifact while a builder's Check
+        ran, and the builder was sent back for it."""
+        (self.project / "schemas").mkdir()
+        (self.project / "schemas/validate.py").write_text("import sys\nprint('bad')\nsys.exit(1)\n")
+        unit = self.run_dir / "units" / "U-0001"
+        unit.mkdir(parents=True)
+        (unit / "spec.json").write_text(json.dumps({"agent": "spgr-agent-backend-developer"}))
+        (self.run_dir / "artifacts" / "security-findings.json").write_text(
+            json.dumps({"producing_agent": "spgr-agent-security"}))
+        self.write(status="pass", outcome="artifact")
+        self.assertEqual(self.check().status, "pass")
+        (self.run_dir / "artifacts" / "api-notes.json").write_text(
+            json.dumps({"producing_agent": "spgr-agent-backend-developer"}))
+        (self.run_dir / "artifacts" / "unsigned.json").write_text("{not json")
+        result = self.check()
+        self.assertEqual(result.failure_class, "defect")
+        self.assertIn("api-notes.json", result.detail)
+        self.assertIn("unsigned.json", result.detail)
+        self.assertNotIn("security-findings.json", result.detail)
 
 
 class CheckEnvTest(unittest.TestCase):
@@ -1019,6 +1041,31 @@ class RestackTest(unittest.TestCase):
         self.assertEqual(self.trees.restack("unit/U-0003", "unit/U-0002", "main"), "nothing to restack",
                          "a branch already on the base with only its own commits is left alone")
 
+    def test_a_grandchild_follows_its_parent_s_restack_while_the_parent_is_still_open(self):
+        """The first of three squash-merged and the second was restacked onto main. The
+        third still sat on the second's old commits, so its PR against the second showed
+        the first's files, and an L0 change gated at L2. Replayed onto the second's new
+        head, its diff is its own."""
+        self.commit(self.project, {"f.txt": "a\n"})
+        first, _ = self.trees.claim("U-0001", "main")
+        self.commit(first, {"auth.ts": "first\n"})
+        second, _ = self.trees.claim("U-0002", "unit/U-0001")
+        self.commit(second, {"s.txt": "second\n"})
+        third, _ = self.trees.claim("U-0003", "unit/U-0002")
+        self.commit(third, {"t.txt": "third\n"})
+        for unit in ("U-0001", "U-0002", "U-0003"):
+            self.trees.release(unit)
+        self.commit(self.project, {"m.txt": "main moved\n"})
+        self.git(self.project, "merge", "--squash", "unit/U-0001")
+        self.git(self.project, "commit", "-qm", "squash of U-0001")
+        self.assertIsNone(self.trees.restack("unit/U-0002", "unit/U-0001", "main"))
+        self.assertIn("auth.ts", self.git(self.project, "diff", "--name-only",
+                                          "unit/U-0002...unit/U-0003").stdout.split(), "stranded before")
+        self.assertIsNone(self.trees.restack("unit/U-0003", "unit/U-0002", "unit/U-0002"))
+        self.assertEqual(self.git(self.project, "diff", "--name-only", "unit/U-0002...unit/U-0003").stdout.split(),
+                         ["t.txt"])
+        self.assertEqual(self.trees.restack("unit/U-0003", "unit/U-0002", "unit/U-0002"), "nothing to restack")
+
     def test_a_restack_that_conflicts_leaves_the_branch_where_it_was(self):
         self.commit(self.project, {"f.txt": "a\n"})
         parent, _ = self.trees.claim("U-0001", "main")
@@ -1150,6 +1197,39 @@ class GitHubTest(FakeBinCase):
         calls = [c for c in self.calls() if isinstance(c, list)]
         self.assertIn(["pr", "merge", "7", "--squash"], calls)
         self.assertIn(["pr", "edit", "8", "--base", "main"], calls)
+
+    def test_a_conflict_a_local_merge_does_not_confirm_waits_then_stands(self):
+        """PR 244 read CONFLICTING ten seconds after a restack whose local merge was
+        clean, and its builder was sent a conflict that did not exist."""
+        origin = self.root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        project = git_project(self.root / "acme")
+        git = lambda *a: subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t",
+                                         "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+        git("remote", "add", "origin", str(origin))
+        for branch, name, body in (("clean", "new.md", "new\n"), ("clash", "README.md", "theirs\n")):
+            git("checkout", "-q", "-b", branch, "main")
+            (project / name).write_text(body)
+            git("add", name)
+            git("commit", "-qm", branch)
+            git("checkout", "-q", "main")
+        (project / "README.md").write_text("ours\n")
+        git("commit", "-qam", "main moved")
+        git("push", "-q", "origin", "main", "clean", "clash")
+        host = GitHubSourceHost(lambda slug: project)
+        os.environ.update(FAKE_BASE="main", FAKE_HEAD="clash")
+        self.assertEqual(host.mergeable("acme", 7), "conflicting", "a real conflict is reported at once")
+        os.environ["FAKE_HEAD"] = "clean"
+        self.assertEqual(host.mergeable("acme", 7), "unknown", "GitHub is still recomputing")
+        from springer_harness.providers import github
+        with mock.patch.object(github.time, "monotonic", return_value=time.monotonic() + github.STALE_CONFLICT_GRACE + 1):
+            self.assertEqual(host.mergeable("acme", 7), "conflicting", "after the grace GitHub's word stands")
+
+    def test_reopen_closes_and_reopens_the_pr(self):
+        host = GitHubSourceHost(lambda slug: self.root)
+        host.reopen("acme", 9)
+        calls = [c for c in self.calls() if isinstance(c, list)]
+        self.assertEqual(calls[-2:], [["pr", "close", "9"], ["pr", "reopen", "9"]])
 
 
     def test_a_draft_pr_is_marked_ready_before_it_merges(self):

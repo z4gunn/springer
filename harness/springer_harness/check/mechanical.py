@@ -234,14 +234,40 @@ def fails_at(command, out, cwd, env=None):
 HARNESS_OWNED = ("CYCLE-", "G-", "E-")  # the daemon writes these, never a session
 
 
-def changed_artifacts(run_dir, since):
+def _unit_agent(run_dir, unit_id):
+    spec = Path(run_dir) / "units" / str(unit_id) / "spec.json"
+    try:
+        return json.loads(spec.read_text()).get("agent")
+    except (OSError, ValueError):
+        return None
+
+
+def _producer(path):
+    try:
+        return json.loads(path.read_text()).get("producing_agent")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def changed_artifacts(run_dir, since, unit_id=None):
     """The artifacts the session wrote: changed since it started, and not one of the
-    records the daemon itself writes while the session runs."""
+    records the daemon itself writes while the session runs. With two units live, an
+    artifact another agent produced in the same window is that unit's, not this one's:
+    a security audit's invalid findings once failed a builder's Check. An artifact that
+    names no producer, or cannot be read, stays with the unit, so it is still checked."""
     folder = Path(run_dir) / "artifacts"
     if not folder.is_dir():
         return []
-    return sorted(p for p in folder.glob("*.json")
-                  if p.stat().st_mtime >= since and not p.name.startswith(HARNESS_OWNED))
+    agent = _unit_agent(run_dir, unit_id) if unit_id else None
+    changed = []
+    for path in sorted(folder.glob("*.json")):
+        if path.stat().st_mtime < since or path.name.startswith(HARNESS_OWNED):
+            continue
+        producer = _producer(path) if agent else None
+        if producer and str(producer).startswith("spgr-agent-") and producer != agent:
+            continue
+        changed.append(path)
+    return changed
 
 
 def validate_artifacts(paths, project):
@@ -299,7 +325,7 @@ def mechanical_check(session_dir, cwd, run_dir, project, unit_id, started_epoch,
         problem = verify_receipts(session_dir, cwd)
         if problem:
             return replace(result, status="fail", failure_class="defect", detail=f"receipts do not hold: {problem}")
-    problems = validate_artifacts(changed_artifacts(run_dir, started_epoch), project)
+    problems = validate_artifacts(changed_artifacts(run_dir, started_epoch, unit_id), project)
     if problems:
         return replace(result, status="fail", failure_class="defect",
                        detail="artifacts fail their schema: " + "; ".join(problems)[:600])
