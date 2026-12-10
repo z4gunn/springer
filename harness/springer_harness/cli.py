@@ -163,6 +163,10 @@ def store_secret(project, name, prompt=None, secrets=None):
     if not re.match(r"^[A-Z_][A-Z0-9_]*$", name):
         sys.stderr.write(f"springer: {name} is not an environment variable name\n")
         return 1
+    if prompt is None and not sys.stdin.isatty():
+        sys.stderr.write(f"springer: {name} needs a terminal to type it hidden. Run this in a terminal "
+                         "window, not through a session or a pipe.\n")
+        return 1
     value = (prompt or getpass.getpass)(f"{name} for {project} (hidden): ")
     if not value:
         sys.stderr.write("springer: nothing typed, nothing stored\n")

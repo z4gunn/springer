@@ -571,6 +571,17 @@ class CheckEnvTest(unittest.TestCase):
         self.assertEqual(store_secret("acme", "not a name", prompt=lambda _: "x", secrets=secrets), 1)
         self.assertEqual(store_secret("acme", "EMPTY", prompt=lambda _: "", secrets=secrets), 1)
 
+    def test_a_secret_without_a_terminal_is_refused_before_any_prompt(self):
+        import io
+        from unittest import mock
+        from springer_harness.cli import store_secret
+        from springer_harness.providers.secrets import MemorySecrets
+        secrets = MemorySecrets()
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(store_secret("acme", "PRODUCT_CHECK_PASSWORD", secrets=secrets), 1)
+        self.assertIn("needs a terminal", err.getvalue())
+        self.assertIsNone(secrets.get("acme", "PRODUCT_CHECK_PASSWORD"))
+
 
 class OrchestratorTest(FakeBinCase):
     PLAN = {"done": False, "phase": "requirements", "next_phase": "direction", "rationale": "Start with the PRD.",
