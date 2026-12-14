@@ -14,7 +14,7 @@ An architecture-first AI software development team, from idea to production.
 
 Springer is an AI software development team, built as a library of Claude Code agents and skills. Each agent models a role from a traditional product and engineering organization, from discovery and product management through architecture, design, development, QA, and DevOps, plus the cross-cutting specialties that span those roles. Together they carry a greenfield SaaS or mobile application across the full software lifecycle, from a raw problem statement to production, with a human entering only at deliberate checkpoints.
 
-This repository is the working build of that team: 27 agents and 202 skills, implemented as Claude Code artifacts that load automatically in any session opened here.
+This repository is the working build of that team: 27 agents and 202 skills, implemented as Claude Code artifacts, plus the harness that drives them through a run. To install and run it, go to [Using Springer](#using-springer).
 
 ## Contents
 
@@ -171,7 +171,7 @@ A skill is a single-responsibility capability that an agent invokes, such as wri
 springer/
   README.md              this file, project overview for people
   CLAUDE.md              the operative ruleset for AI agents, loaded every session
-  harness/               the springer-harness Python package: daemon, API, TUI, providers (under construction)
+  harness/               the springer-harness Python package: the daemon, its API, the TUI, and the providers
   runtime/               the source of the runtime each project instance receives
     agents/<name>.md          the 27 agents
     skills/<name>/SKILL.md    the 202 skills
@@ -193,115 +193,152 @@ springer/
 
 ## Using Springer
 
-Open this repository in Claude Code. The agents in `.claude/agents/` and the skills in `.claude/skills/` load automatically, so no install step is needed for the core team.
+Springer has two parts. The runtime is the agents, skills, references, and schemas, and a copy of it lives inside each project you build. The harness is a small daemon with a terminal UI that drives a run: it plans the next units of work, starts a headless Claude Code session for each one in its own git worktree, checks what comes back, opens and reviews the pull requests, and stops only at the gates that need you.
 
-To run a project, drive it end to end with the PDCA harness described below, which loops the orchestrator and the domain agents autonomously and pauses only at the human gates. You can also invoke a specific agent for a specific phase, such as Discovery to start research or Architect to produce options, when you want to run one step by hand. Either way the agents pause only at the human checkpoints: architecture approval, design-direction selection, pull-request merge, a security or compliance flag, and a scope change, combined into fewer sittings by the run's autonomy level. Under `autopilot` the pull-request checkpoint fires only for a high-risk change, and a run can continue unattended for hours, as described below. Artifacts accumulate in `runs/` and validate against the schemas in `schemas/` as they pass between agents.
+### Requirements
 
-### Pick a run profile
+- macOS or Linux. Springer is developed on macOS, and the background service (`springer service`) is macOS only.
+- Python 3.12 or newer, and git.
+- Claude Code, installed and logged in. Sessions run on your Claude subscription, so no API key is needed.
+- The GitHub CLI (`gh`), logged in, for any project that lands work through GitHub pull requests.
 
-Every run declares a profile on a `profile:` line in its problem statement, and the profile scales the process to the product: which phases run, how many stories the backlog may hold, whether a full ADR set or a single architecture note is written, how acceptance criteria are written, and what one pull request covers. There are five. `brochure` is a static site, landing page, or docs site with no backend. `small` is one service or app with a user interface, user accounts allowed, no tenancy and no billing. `saas` charges money or serves more than one tenant. `mobile` is distributed through an app store, and may add `size: small` for a utility app with no backend of its own. `api` is headless: a backend API, an integration service, a CLI, or a library, with no design phase. Pick it with four questions, first yes wins: app store, money or tenants, user interface, otherwise `api`. A statement with no profile line is not an error, the harness answers the four questions itself and puts the choice in front of you at the first gate. `scripts/new-project.sh` takes the default profile as its second argument. The full table and the rules each profile carries are in `.claude/references/pdca-harness.md` under Run profiles.
+### Install
 
-### Pick a lane
+```bash
+git clone https://github.com/z4gunn/springer.git
+cd springer
+pipx install --editable ./harness    # puts the springer command on your PATH
+springer onboard                     # one guided pass, about a minute
+```
 
-A lane says what kind of change a run makes. `build` takes a product that does not exist yet through the profile's lifecycle. `polish` takes one issue in your own words to one pull request, checked by code review, the verticals the diff touches, and the product check, with no PRD, story, or ADR artifact. With no `lane:` line the harness asks one question, whether the product already runs where a user can reach it, and opens `polish` on yes. A `build` run converges on `polish` once its walking skeleton, the primary flow end to end on staging with a passing product check, has landed: every later story runs at polish ceremony unless it touches auth, billing, tenancy, the data model, or anything irreversible. A `reference:` line names a POC or earlier version the run treats as its spec, so its features are transcribed into the backlog and parity with it is part of done.
+The editable install runs the harness from your checkout, so `git pull` updates it. `springer onboard` checks Claude Code and `gh`, asks whether new project repositories are private and how many sessions may run at once, saves the answers to `~/.springer/config.json`, and starts the daemon. Before onboarding the daemon runs a mock provider, so you can open the TUI and look around without spending anything.
 
-### Drive a run with the PDCA harness
+`springer doctor` runs the same checks at any time, repairs what is safe to repair, and names what it cannot.
 
-The harness automates the loop a person otherwise runs by hand. The orchestrator decides the next unit of work and then stops. The `spgr-run-harness` skill is the loop around it. It reads run state, asks the orchestrator what runs next, dispatches the work, checks the result, records the tick, and repeats, pausing only at the human gates. It models the cycle as Plan-Do-Check-Act. Plan is the orchestrator routing the next batch of work. Do is each domain agent producing its artifact. Check is schema validation, the read-only vertical audits, and evidence a script can hold: every gating command a unit runs writes a receipt with its exit code, the number of tests that ran, and the commit and tree it ran on, and a pull request does not reach its merge gate while a receipt is failed, stale, or zero-run. The reviewer reads a package that opens with every change that eases a gate (a skipped or removed test, a loosened check config, an edited real fixture, a file outside the story) and answers each one, and an instance hook refuses an agent edit to an existing check config outright. Act records the transition and then advances, retries a failure, routes an escalation, or pauses at a gate. A failure is classified before it is retried: a platform glitch, a context overflow, an agent that stopped to ask, and a broken tool each get their own response, and only a real defect spends one of the two bounded retries. The harness dispatches under a token-economy rule set: every dispatch opens with the same fixed contract so repeat dispatches reuse a cached prompt prefix, bounded fixes go to fresh agents, mechanical units go to the smallest model tier, and each story carries a compact context brief so units read a projection instead of the full artifact corpus. At the end of a run the retrospective records what it learned, and a mistake a script could catch must name the check that will catch it next time rather than add a paragraph of rules.
+### Start your first project
 
-To start a run, type `springer` in a terminal. It starts the daemon when none is running and opens the TUI, where you write the brief and start. The harness drives phase to phase and stops at the human gates, which you answer in the TUI. On this branch the daemon runs a mock provider, so a real project needs step 6 of the build plan, or `main`.
+Run `springer` from any directory. It starts the daemon when none is running and opens the TUI.
 
-What a run leaves behind, all under `runs/<run-id>/`:
+| Key | Pane | What you do there |
+|-----|------|-------------------|
+| `p` | Projects | `n` creates a project from a name and a path, `a` adopts a repository that already exists, `e` sets the source host and CI signal |
+| `b` | Brief | Describe the product in your own words, set its facts with `f` (surfaces, accounts, payments, autonomy, daily cost cap, pinned decisions), then `s` starts a run |
+| `k` | Backlog | The epic, feature, and story tree the run works through. `+` files a bug, `d` defers an item, `o` opens its pull request |
+| `r` | Run | Units in flight, what each one costs, and the open gates. A gate is answered here with a number key |
+| `/` | Chat | Ask about the run in plain words |
 
-- `artifacts/`, the typed artifacts each agent produces, such as the PRD, NFR, and architecture options.
-- One append-only `pdca-cycle` record per tick. This log is the source of truth for what happened and why.
-- `run-state.json`, a derived projection of where the run is now: phase, WIP board, open gates, and open escalations. It is a cache that the harness rebuilds from the cycle log, never edited by hand.
-- A `hil-checkpoint` artifact at each gate, and an `escalation` artifact whenever an agent refuses to proceed on a real risk rather than guessing.
+A new project gets its own repository with the runtime installed in it. Adopting shows everything it would add before it writes, never replaces a file the repository already has, and defaults the project to the `polish` lane because the product already exists.
 
-The loop rules, the rehydration algorithm, the scheduling rules, and the advisory-learnings model are in `.claude/references/pdca-harness.md`.
+For one fix on a product that already runs, skip the TUI:
+
+```bash
+cd ~/Repos/my-app
+springer polish "the signup button does nothing on mobile"
+```
+
+That takes the issue, in your words, to one reviewed pull request and follows the run in your terminal. `springer tail <run-id>` follows any run until it completes or a gate opens.
+
+### What happens during a run
+
+The planner routes the next batch of work and each unit runs as its own Claude Code session on the model its agent declares. A unit that returns is checked by script before any model reads it: every gating command wrote a receipt with its exit code, the number of tests that ran, and the commit it ran on, and a failed, stale, or zero-test receipt sends the unit back. A feature's units land in one pull request, which is reviewed once and merged once. A failure is classified before it is retried, so a platform glitch or a broken tool does not spend one of the two bounded retries, and a unit steps up to a larger model only when the same failure repeats.
+
+The backlog is an epic, feature, then story, task, or bug hierarchy, and a whole feature is finished, product check included, before the next one starts.
+
+Everything a run does is recorded under `runs/<run-id>/` in the project: `events.jsonl` is the append-only ledger, `units/` holds each unit's spec, state, and session usage, `plan/` holds the planner's batches, and `artifacts/` holds the typed artifacts and the gate records. A project hosted on GitHub is worked on in the daemon's own clone under `~/.springer/clones/`, so a run never disturbs your working copy.
+
+### Gates, and how many you see
+
+A gate is a decision the run needs from you: the direction review (requirements, architecture option, design direction), a pull request merge, a security or compliance flag, a scope change, or a production deploy. An open gate holds only the work that depends on it.
+
+The project's autonomy level sets how often a pull request gate opens:
+
+- `supervised` asks at every decision.
+- `standard`, the default, combines the early decisions into one direction review and takes reversible decisions by default, logged for you to review in a batch.
+- `autopilot` also merges a pull request on its own when it scores low or medium risk with an approving review, verified receipts, and green CI. Only a high-risk change (auth, the data model, billing, a new vendor, infra and CI, secrets, an open Critical or High finding) or a production deploy waits for you.
+
+Risk is scored from the paths a pull request changes. Each project can tune that in `runs/_risk.json`:
+
+```json
+{"low": ["^docs/"], "high": {"billing": ["^src/payments/"]}}
+```
+
+A `low` pattern exempts matching paths from the path rules, and a `high` pattern makes them high risk under the named category. You can also add a rule while answering a merge gate, as `low <regex>` or `high <category> <regex>`, which is how a project earns more autonomy without lowering the bar.
 
 ### Leave a run going unattended
 
-Quit the TUI while a run is in progress and the daemon keeps it going. Run `springer` to come back.
-
-The backlog is an epic, feature, then story, task, or bug hierarchy, and the orchestrator finishes a whole feature, product check included, before it starts the next.
-
-### Watch a run on the live dashboard
-
-An opt-in terminal dashboard shows a run while it executes: the active phase and cycle count, open gates and escalations with how long each has waited, the WIP board, the agents in flight with elapsed time, recent completions with duration and token counts, a token rollup for the watched run, and project-to-date totals across every run. It is read-only and needs nothing beyond Python 3.
-
-Three pieces feed it. A hook registered in `.claude/settings.json` records every subagent dispatch and completion, with the model it ran on and token metrics when available, to `runs/<run-id>/events.jsonl`. A second hook reads the main session's own transcript and records its context size and cumulative tokens, and warns the harness once when the context passes 60 percent of the window and again at 80 percent, so a run ends at a clean cycle boundary instead of a session-limit death. Under the unattended driver the 60 percent warning is the stop, and the next session starts on its own. The dashboard also shows the mix of failure classes, so a run losing time to the platform or the machine rather than the code is visible. The dashboard prices both feeds from a list-price table in the run-harness skill's assets and shows the cost per run, per session, and project to date. The hooks load when a Claude Code session starts, so they take effect the first session after checkout. The dashboard polls the feeds plus the run store once per second and redraws.
-
-The dashboard is off by default. Turn it on by asking in chat:
-
-```
-Turn the run dashboard on
-```
-
-The agent runs `launch-dashboard.py on`, which persists the choice in `runs/_dashboard/config.json`. Ask to turn the run dashboard off to reverse it, or ask for the dashboard status to see the current setting. While the dashboard is on, the harness opens it in a separate terminal window whenever a run starts or resumes, and skips the launch when one is already watching the run. The `SPGR_DASHBOARD` environment variable, when set, overrides the stored choice in either direction, so `SPGR_DASHBOARD=0` keeps a CI session headless and `SPGR_DASHBOARD=1` forces the dashboard on without touching the config.
-
-You can also start the dashboard by hand at any time, on or off:
+Quit the TUI and the daemon keeps the run going, across usage-limit resets. Run `springer` to come back.
 
 ```bash
-python3 .claude/skills/spgr-run-harness/scripts/run-dashboard.py           # most recently active run
-python3 .claude/skills/spgr-run-harness/scripts/run-dashboard.py acme-1   # a specific run
-python3 .claude/skills/spgr-run-harness/scripts/run-dashboard.py --once   # one snapshot, no live loop
+springer service install         # macOS: keep the daemon up across crashes and reboots
+springer notifications setup     # send gates to Slack and answer them with a button
+springer notifications test      # confirm the message arrives
+springer stop                    # stop the daemon
 ```
 
-Token and timing figures cover activity recorded since the event hook was installed. Runs that predate it show run state and gates but no agent metrics.
+Slack setup takes about five minutes, once. It prints an app manifest to paste into Slack and asks for two tokens at a hidden prompt. The tokens go to the OS keychain and are never written to a file.
 
-### Quickstart: start a new project
+### Configure
 
-Springer builds each application inside its own copy of the runtime, which becomes that application's git repository. The file-writing tooling is bound to the project root, and the schema registry and shared references are cited by repo-relative path, so the runtime travels with the project rather than installing globally. To build a new app or SaaS app, instantiate a fresh copy:
+| What | Where | Notes |
+|------|-------|-------|
+| Machine settings | `~/.springer/config.json`, written by `springer onboard` | Claude Code binary, sessions in parallel (default 2), whether new repositories are private |
+| State directory | `SPRINGER_HOME` or `--home` | Defaults to `~/.springer` |
+| Project facts | Brief pane, `f` | Surfaces, autonomy level, daily cost cap, pinned decisions |
+| Source host and CI signal | Projects pane, `e` | Local merges or GitHub pull requests. Receipts, self-hosted Actions, or both |
+| Risk rules | `runs/_risk.json` in the project | See above |
+| Project secrets | `springer secret <project> <NAME>` | Typed at a hidden prompt, stored in the OS keychain, and handed to the product check as an environment variable |
+
+### Pick a run profile
+
+Every run declares a profile, and the profile scales the process to the product: which phases run, how many stories the backlog may hold, whether a full ADR set or a single architecture note is written, and what one pull request covers. There are five. `brochure` is a static site, landing page, or docs site with no backend. `small` is one service or app with a user interface, user accounts allowed, no tenancy and no billing. `saas` charges money or serves more than one tenant. `mobile` is distributed through an app store. `api` is headless: a backend API, an integration service, a CLI, or a library, with no design phase. Pick it with four questions, first yes wins: app store, money or tenants, user interface, otherwise `api`. With no profile named, the harness answers the four questions itself from the brief and puts the choice in front of you at the first gate. The full table is in `.claude/references/pdca-harness.md` under Run profiles.
+
+### Pick a lane
+
+A lane says what kind of change a run makes. `build` takes a product that does not exist yet through the profile's lifecycle. `polish` takes one issue in your own words to one pull request, checked by code review, the verticals the diff touches, and the product check, with no PRD, story, or ADR artifact. A `build` run converges on `polish` once its walking skeleton, the primary flow end to end on staging with a passing product check, has landed: every later story runs at polish ceremony unless it touches auth, billing, tenancy, the data model, or anything irreversible. A reference implementation, when the brief names one, is the spec, and parity with it is part of done.
+
+### Keep a project up to date
+
+Each project records the runtime it received in `.claude/springer-manifest.json`. When Springer moves on, bring a project up to date from your Springer checkout:
 
 ```bash
-npx degit z4gunn/springer my-saas-app   # fresh copy, no git history (needs the repo public)
-cd my-saas-app && git init && claude
+python3 scripts/update-project.py status ~/Repos/my-app   # what would change
+python3 scripts/update-project.py update ~/Repos/my-app   # apply it
 ```
 
-Or, from a clone of this repository:
+A runtime file the project never edited is replaced, one it edited is kept and listed, one it added is left alone, and an edited template file (CLAUDE.md, the settings, the gitignore) gets its new rendering written under `.claude/springer-update/` for a hand merge. The update refuses to run while a harness holds a live lock on a run in the project. After pulling a newer Springer, run `springer stop` and then `springer` so the daemon picks up the new harness code. A run in progress resumes.
+
+### Other ways to install the runtime
+
+The TUI is the usual path. The same scripts it calls also run by hand:
 
 ```bash
-./scripts/new-project.sh ~/path/to/my-saas-app
-cd ~/path/to/my-saas-app && claude
+./scripts/new-project.sh ~/Repos/my-app small                               # a new project, with its default profile
+python3 scripts/update-project.py adopt ~/Repos/existing-app --profile small   # an existing repository
 ```
 
-The new directory is the application's own repository. It carries `.claude/skills/`, `.claude/agents/`, `.claude/references/`, `schemas/`, a project `CLAUDE.md` tailored to building an app (not to building Springer), and an empty `runs/`. Open it in Claude Code and drive it with the PDCA harness, the same `spgr-run-harness` skill described above, since it ships with every project copy. Typed artifacts (PRD, ADRs, ERD, test plans) accumulate under `runs/<run-id>/`, and the application source code is written into the project tree. The build-time pieces (`.claude/workflows/`, `templates/`) are left out of the new project.
-
-The copy is an owned set. `new-project.sh` writes `.claude/springer-manifest.json` in the instance, listing every runtime file with its content hash and the Springer commit it came from. When Springer moves on, bring the instance up to date from the Springer checkout:
-
-```bash
-python3 scripts/update-project.py status ~/path/to/my-saas-app   # what would change
-python3 scripts/update-project.py update ~/path/to/my-saas-app   # apply it
-```
-
-A runtime file the instance never edited is replaced, one it edited is kept and listed, one it added is left alone, and a template-rendered file (CLAUDE.md, the settings, the gitignore) that was edited gets its new rendering written under `.claude/springer-update/` for a hand merge. The update refuses to run while a harness holds a live lock on a run in the instance.
-
-To bring Springer to a repository that already exists, adopt it instead:
-
-```bash
-python3 scripts/update-project.py adopt ~/path/to/existing-app --profile small
-```
-
-Adoption writes the runtime beside the repository's own files and never replaces one. A runtime path that already holds different content refuses the adoption until it is moved aside or `--force` is passed. An existing `CLAUDE.md` keeps its text and gains one import line for the Springer rules, which render to `.claude/springer-rules.md`. An existing settings file gains only the permissions and hooks it lacks, and an existing gitignore only the lines it lacks. The default lane of an adopted repository is `polish`, because the product already exists, so a run takes one issue to one pull request. Later updates work the same as on any instance.
-
-Springer also installs as a Claude Code plugin. The plugin loads one skill and nothing else into your sessions, and that skill creates, adopts, or updates an instance from the plugin's copy of the runtime:
+Springer also installs as a Claude Code plugin. The plugin loads one skill and nothing else into your sessions, and that skill creates, adopts, or updates a project from the plugin's copy of the runtime:
 
 ```
 /plugin install springer --marketplace z4gunn/springer
 /springer:spgr-install-runtime
 ```
 
-One skill family needs a one-time setup, and it is optional. The diagram skills render Mermaid and PlantUML sources. To use them, install Graphviz, place a PlantUML jar at `~/.plantuml/plantuml.jar`, and make the Mermaid CLI available through `npx`. The shared diagram conventions and exact render commands are in `.claude/references/diagram-standards.md`.
+You can also open a project in Claude Code and invoke one agent for one phase by hand, such as Discovery to start research or Architect to produce options.
 
-A few skills have optional external dependencies, none bundled with Springer. `spgr-render-diagram-excalidraw` builds on the third-party `excalidraw-diagram` skill by Cole Medin. Install it separately only if you want polished Excalidraw output:
+### Optional tools
+
+Every agent and skill works with none of these installed. `springer doctor` and the run's preflight report which ones are present.
+
+The diagram skills render Mermaid and PlantUML sources. To use them, install Graphviz, place a PlantUML jar at `~/.plantuml/plantuml.jar`, and make the Mermaid CLI available through `npx`. The conventions and render commands are in `.claude/references/diagram-standards.md`.
+
+`spgr-render-diagram-excalidraw` builds on the third-party `excalidraw-diagram` skill by Cole Medin:
 
 ```bash
 git clone https://github.com/coleam00/excalidraw-diagram-skill.git ~/.claude/skills/excalidraw-diagram
 cd ~/.claude/skills/excalidraw-diagram/references && uv sync && uv run playwright install chromium
 ```
 
-The design skills can draw candidate styles, palettes, and font pairings from the `ui-ux-pro-max` catalog at `~/.claude/skills/ui-ux-pro-max/`, translating every value into a named token. The design comp, frontend, and review skills capture headless screenshots through the Playwright CLI and run the deterministic slop detector from the impeccable engine when those tools are installed:
+The design skills can draw candidate styles, palettes, and font pairings from the `ui-ux-pro-max` catalog at `~/.claude/skills/ui-ux-pro-max/`. The design comp, frontend, and review skills capture headless screenshots through the Playwright CLI and run the deterministic slop detector from the impeccable engine:
 
 ```bash
 npm install -g @playwright/cli
@@ -309,9 +346,11 @@ playwright-cli install-browser                       # once, if no Chromium is c
 npx impeccable install --providers=claude --scope=global
 ```
 
-The Playwright CLI lands on your PATH. The impeccable install puts its skill under `~/.claude/skills/impeccable/` with the launcher at `scripts/impeccable` inside that folder, not on PATH. Springer looks for it there, in a project-local install, in `~/.impeccable/bin`, and in the `IMPECCABLE_BIN` environment variable, so no PATH change is needed. A project instance also gets the live design hook from Springer itself: the instance settings register `.claude/hooks/design-detect.py` on every Edit and Write and on Stop, and that hook forwards the event to the detector when it is installed and is silent when it is not. You do not run `npx impeccable install` inside each project. `scripts/preflight.py` reports both tools as optional rows at run open. Every agent and skill in Springer works without any of these installed, and the code-first Mermaid and PlantUML diagram skills cover diagramming on their own.
+The impeccable launcher lands under `~/.claude/skills/impeccable/scripts/`, not on PATH, and Springer finds it there, so no PATH change is needed. A project gets the live design hook from Springer itself and you do not run the impeccable install inside each project.
 
-Every line of JavaScript-runtime code the build, test, and scaffold skills generate is governed by one shared reference, `.claude/references/typescript-standards.md`. TypeScript is mandatory for any JavaScript-runtime stack, plain JavaScript is not permitted, and the reference adopts Google gts as the tooling baseline (tsconfig, ESLint, Prettier) and records the strict compiler bar, the type-safety rules, and the naming conventions the developer agents and the code reviewer enforce.
+For documents you hand a run as a PDF or Office file, `pip install 'markitdown[all]'` gives `spgr-ingest-document` its default converter and `pip install docling` its fallback for hard PDFs. The research skills can use the Apify CLI with `APIFY_TOKEN` set, and fall back to web search without it.
+
+All generated JavaScript-runtime code is TypeScript, governed by `.claude/references/typescript-standards.md`.
 
 ### Measure agent behavior with evals
 
@@ -330,7 +369,7 @@ Results and transcripts land under `runs/_evals/`. The checker is unit-tested in
 |-------|-------------|--------|
 | 1. Spec | One spec file per agent and skill, the source of truth for the build | Complete |
 | 2. Build | Implement the agents and skills as working Claude Code artifacts | Complete, 27 agents and 202 skills |
-| 3. Harness | Autonomous orchestration with feedback loops, self-improvement, and parallel execution | Available, the spgr-run-harness PDCA driver |
+| 3. Harness | A daemon that plans, dispatches, checks, reviews, and merges, with a TUI and Slack for the gates | Available, the `springer` command |
 | 4. Autonomy | Unattended runs across sessions and usage limits, risk-tiered auto-merge, script-held evidence, behavioral evals, adopt and plugin install | Available, first unattended production run pending |
 
 ## Conventions and contributing
