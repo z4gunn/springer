@@ -557,8 +557,9 @@ Review is one pass and one re-review, and a defect gets two bounded retries.
 Those counts stay. The loop inside them has a fixed shape.
 
 1. A fix dispatch carries the finding text verbatim, the lines it names, and
-   the brief. The first retry goes to a fresh agent at the unit's tier. The
-   second retry goes to a fresh agent one tier up (sonnet to opus) with the
+   the brief. A retry goes to a fresh agent at the unit's tier, which is the
+   model its agent declares. A second retry for the same cause goes to a fresh
+   agent one tier up (sonnet to opus) with the
    statement that a prior implementer attempted the fix once and the new
    agent owns it now. A heavy-transcript agent is never resumed for a fix.
 2. The re-review is scoped. It receives the prior findings and a review

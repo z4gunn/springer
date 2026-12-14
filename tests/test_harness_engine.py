@@ -538,6 +538,25 @@ class SchedulingTest(EngineCase):
         engine.ledger.append("operation_applied", op_id="2", type="run.resume", actor="tui", args={})
         self.tick_until(engine, lambda: self.states(engine)["U-0003"] == "done")
 
+    def test_an_agent_s_declared_model_is_the_tier_and_unrelated_send_backs_do_not_raise_it(self):
+        """Plans put build units on opus though the builders declare sonnet, and a unit
+        sent back for a review change and then a conflict stepped up to opus."""
+        agents = self.project / ".claude" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "spgr-agent-backend-developer.md").write_text("---\nname: b\nmodel: sonnet\n---\nbody\n")
+        self.provider.script["spgr-agent-backend-developer"] = [Attempt(ticks=100)]
+        engine = self.engine([batch(unit("a", model_tier="opus"))])
+        engine.tick()
+        state = engine.units.state("U-0001")
+        self.assertEqual(self.provider.spawned[-1].model_tier, "sonnet")
+        self.assertEqual(engine._tier("U-0001", state), "sonnet")
+        sent_back = lambda *reasons: {**state, "retries_spent": len(reasons),
+                                      "history": [{"state": "retry", "reason": r} for r in reasons]}
+        mixed = sent_back("defect: the code review requested changes", "defect: PR 12 conflicts with main")
+        self.assertEqual(engine._tier("U-0001", mixed), "sonnet")
+        same = sent_back("defect: CI failed on PR 12", "defect: CI failed on PR 13")
+        self.assertEqual(engine._tier("U-0001", same), "opus")
+
     def test_redispatch_raises_the_tier_a_human_asked_for(self):
         self.provider.script["spgr-agent-backend-developer"] = [Attempt(ticks=100), Attempt()]
         engine = self.engine([batch(unit("a"))])
@@ -549,8 +568,9 @@ class SchedulingTest(EngineCase):
         self.assertEqual(self.provider.spawned[-1].model_tier, "opus")
         self.assertEqual(engine.units.state("U-0001")["retries_spent"], 0)
 
-    def test_a_unit_never_runs_below_its_agent_s_declared_model(self):
-        """A plan ran the Auth sign-off on sonnet, though the agent declares opus."""
+    def test_a_unit_runs_on_its_agent_s_declared_model_whatever_the_plan_named(self):
+        """A plan ran the Auth sign-off on sonnet, though the agent declares opus, and
+        put builders that declare sonnet on opus."""
         agents = self.project / ".claude" / "agents"
         agents.mkdir(parents=True)
         (agents / "spgr-agent-auth.md").write_text("---\nname: spgr-agent-auth\nmodel: opus\n---\nbody\n")
@@ -559,7 +579,7 @@ class SchedulingTest(EngineCase):
                                     unit("b", agent="spgr-agent-qa-tester", model_tier="sonnet"))])
         self.tick_until(engine, lambda: len(self.provider.spawned) >= 2)
         tiers = {r.agent: r.model_tier for r in self.provider.spawned}
-        self.assertEqual(tiers, {"spgr-agent-auth": "opus", "spgr-agent-qa-tester": "sonnet"})
+        self.assertEqual(tiers, {"spgr-agent-auth": "opus", "spgr-agent-qa-tester": "haiku"})
 
 
 def brief_with_autonomy(project, autonomy):

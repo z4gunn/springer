@@ -210,16 +210,16 @@ class RunEngine:
         return None
 
     def _tier(self, unit_id, state):
-        """The spec's tier, never below the agent's declared model (a review unit's tier
-        is the engine's, see _review_tier), one up on the second retry (a review's first),
-        or the tier a human raised to."""
+        """The model the unit's agent declares, and the spec's tier only for an agent that
+        declares none (a review unit's tier is the engine's, see _review_tier). One up
+        when the same failure sent the unit back twice running (a review's first failure),
+        or the tier a human raised to. One run's plans put 15 build units on opus and the
+        step-up put 52 more sessions there, most after two unrelated send-backs (a review
+        change, then a conflict with main), at three to four times a sonnet session."""
         spec = self._spec(unit_id)
-        index = TIERS.index(spec["model_tier"])
         declared = None if spec.get("review_of") else self._declared_tier(unit_id)
-        if declared:
-            index = max(index, TIERS.index(declared))
-        # A review the engine tiered steps up on its first failure, a unit on its second.
-        if state["retries_spent"] >= (1 if spec.get("review_of") else 2):
+        index = TIERS.index(declared or spec["model_tier"])
+        if (state["retries_spent"] >= 1) if spec.get("review_of") else self._same_failure_twice(state):
             index = min(index + 1, len(TIERS) - 1)
         for entry in self.ledger.read():
             line = entry.line
@@ -227,6 +227,13 @@ class RunEngine:
                     and line["args"].get("unit_id") == unit_id and line["args"].get("model_tier"):
                 index = max(index, TIERS.index(line["args"]["model_tier"]))
         return TIERS[index]
+
+    @staticmethod
+    def _same_failure_twice(state):
+        """True when the unit's last two send-backs name the same cause, numbers aside,
+        so 'CI failed on PR 12' twice counts and a review change after it does not."""
+        causes = [re.sub(r"\d+", "N", entry["reason"])[:60] for entry in state["history"] if entry["state"] == "retry"]
+        return len(causes) >= 2 and causes[-1] == causes[-2]
 
     def _base_for(self, unit_id):
         """Main, or the open PR branch of a dependency for a stacked unit. A review
