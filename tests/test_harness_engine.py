@@ -1267,6 +1267,98 @@ class ReviewTest(EngineCase):
         self.assertEqual(engine.units.state("U-0002")["retries_spent"], 1)
 
 
+class JoinedPullRequestTest(EngineCase):
+    """One run opened 93 pull requests for 51 stories, each with its own review, CI run,
+    and often a gate. A feature's units land in one pull request, read and merged once."""
+
+    APPROVE = {"status": "pass", "outcome": "review", "verdict": "approve", "findings": []}
+
+    def setUp(self):
+        super().setUp()
+        brief_with_autonomy(self.project, "autopilot")
+        self.provider.reviews = True
+        self.provider.script["spgr-agent-code-reviewer"] = [Attempt(result=self.APPROVE)]
+        self.provider.script["api"] = [Attempt(result=pr_result(1, touched=("packages/api/roles.ts",)))]
+        self.provider.script["web"] = [Attempt(ticks=4, result=pr_result(None, touched=("packages/web/Roles.tsx",)))]
+
+    def feature(self, **web):
+        return batch(unit("api", agent="api", expected_outcome="the roles API"),
+                     unit("web", agent="web", joins="api", expected_outcome="the roles screen", **web))
+
+    def reviews(self, engine):
+        return [u for u in engine.units.ids() if engine.units.spec(u).get("review_of")]
+
+    def test_a_joining_unit_lands_in_the_open_pull_request_and_both_merge_after_one_review(self):
+        engine = self.engine([self.feature()])
+        self.tick_until(engine, lambda: self.states(engine).get("U-0002") == "running")
+        spec = engine.units.spec("U-0002")
+        self.assertEqual((spec["joins"], spec["dependencies"]), ("U-0001", ["U-0001"]))
+        request = self.provider.spawned[-1]
+        self.assertEqual(request.env["SPRINGER_BASE"], engine.worktrees.branch("U-0001"))
+        self.assertEqual(request.env["SPRINGER_JOINS"], engine.worktrees.branch("U-0001"))
+        engine.tick()
+        self.assertEqual(self.reviews(engine), [], "the review waits for the unit still landing")
+        self.assertEqual(self.host.merged, [])
+        self.tick_until(engine, lambda: self.states(engine).get("U-0002") == "done")
+        self.assertEqual(self.host.merged, [1], "one pull request for both units")
+        self.assertEqual(len(self.reviews(engine)), 1, "and one review")
+        review = engine.units.spec(self.reviews(engine)[0])
+        self.assertEqual(review["review_of"], "U-0001")
+        self.assertIn("Also in this pull request: the roles screen", review["brief"])
+        joined = engine.units.state("U-0002")
+        self.assertEqual((joined["joined"], joined["pr"]["number"], joined["merge"]["sha"]), ("U-0001", 1, "sha0001"))
+        self.assertEqual([e["lead"] for e in self.events(engine, "joined")], ["U-0001"])
+        if HAVE_JSONSCHEMA:
+            reg = registry()
+            self.assertEqual(schema_errors("unit-spec-v1", spec, reg), [])
+            self.assertEqual(schema_errors("unit-state-v1", joined, reg), [])
+
+    def test_a_joining_unit_s_risk_gates_the_whole_pull_request_once(self):
+        self.provider.script["web"] = [Attempt(result=pr_result(None, touched=("packages/auth/session.ts",)))]
+        engine = self.engine([self.feature()])
+        self.tick_until(engine, lambda: engine.gates.open_gates())
+        gate = engine.gates.open_gates()[0]["content"]
+        self.assertEqual((gate["checkpoint_type"], gate["level"], gate["holds"]), ("pr-merge", "L2", ["U-0001"]))
+        self.assertIn("auth", gate["context"]["triggers"])
+        self.assertIn("Also in this pull request: the roles screen", gate["context"]["task"])
+        self.assertEqual(self.host.merged, [])
+        engine.gates.answer(gate["checkpoint_id"], "approve", "human")
+        self.tick_until(engine, lambda: self.states(engine).get("U-0002") == "done")
+        self.assertEqual(self.host.merged, [1])
+        self.assertEqual(len([g for g in engine.gates.all() if g["content"]["checkpoint_type"] == "pr-merge"]), 1)
+
+    def test_work_that_depends_on_a_joined_unit_starts_from_the_pull_request_s_branch(self):
+        self.provider.script["web"] = [Attempt(result=pr_result(None))]
+        self.provider.script["spgr-agent-code-reviewer"] = [Attempt(ticks=50, result=self.APPROVE)]
+        self.provider.script["next"] = [Attempt(ticks=50, result=pr_result(2))]
+        plan = self.feature()
+        plan.units.append(unit("next", agent="next", depends_on=("web",)))
+        engine = self.engine([plan], maximum=3)
+        self.tick_until(engine, lambda: self.states(engine).get("U-0003") == "running")
+        request = next(r for r in self.provider.spawned if r.unit_id == "U-0003")
+        self.assertEqual(request.env["SPRINGER_BASE"], engine.worktrees.branch("U-0001"))
+        self.assertNotIn("SPRINGER_JOINS", request.env)
+
+    def test_a_pull_request_a_review_has_read_takes_no_more_units(self):
+        """What a review read is what merges, so a late unit stacks instead of joining."""
+        self.provider.script["spgr-agent-code-reviewer"] = [Attempt(ticks=50, result=self.APPROVE)]
+        late = batch(unit("late", agent="web", joins="api", depends_on=("api",)), barrier=False)
+        engine = self.engine([batch(unit("api", agent="api")), late])
+        engine.planner.batches.pop()
+        self.tick_until(engine, lambda: self.reviews(engine))
+        engine._write_batch(late)
+        self.assertIsNone(engine.units.spec("U-0003").get("joins"))
+        self.assertEqual([e["key"] for e in self.events(engine, "join_refused")], ["late"])
+
+    def test_cancelling_a_pull_request_cancels_the_units_whose_commits_are_only_in_it(self):
+        self.provider.script["web"] = [Attempt(result=pr_result(None))]
+        self.provider.script["spgr-agent-code-reviewer"] = [Attempt(ticks=50, result=self.APPROVE)]
+        engine = self.engine([self.feature()])
+        self.tick_until(engine, lambda: "U-0002" in engine.units.ids() and engine.units.state("U-0002").get("joined"))
+        engine.cancel_unit("U-0001", "human")
+        self.assertEqual((self.states(engine)["U-0001"], self.states(engine)["U-0002"]), ("cancelled", "cancelled"))
+
+
 class WindowTest(EngineCase):
     def test_an_exhausted_window_parks_then_resumes_after_the_reset(self):
         resets = iso(self.clock() + 600)

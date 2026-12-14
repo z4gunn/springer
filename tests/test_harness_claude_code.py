@@ -662,6 +662,14 @@ class OrchestratorTest(FakeBinCase):
         self.assertEqual(state["artifacts"], ["prd.json"])
         self.assertEqual(state["earlier_plans"], [f"why {n}" for n in range(4, 9)])
 
+    def test_a_unit_joins_only_an_earlier_unit(self):
+        lead = {**self.PLAN["units"][0], "key": "api"}
+        self.plan_file.write_text(json.dumps({**self.PLAN, "units": [lead, {**lead, "key": "web", "joins": "api"}]}))
+        self.assertEqual([u.joins for u in self.ask().units], [None, "api"])
+        state = {"keys_used": {}}
+        late = {"units": [{**lead, "key": "web", "joins": "api", "gating_commands": []}, {**lead, "gating_commands": []}]}
+        self.assertIn("not an earlier unit's key", "; ".join(self.planner.problems(late, state)))
+
     def test_the_orchestrator_names_the_batch(self):
         self.plan_file.write_text(json.dumps(self.PLAN))
         batch = self.ask()
@@ -683,6 +691,7 @@ class OrchestratorTest(FakeBinCase):
         from springer_harness.scheduler.orchestrator import PROMPT
         self.assertIn("depends_on its key", PROMPT)
         self.assertIn("starts from the open PR's branch", PROMPT)
+        self.assertIn("sets joins to that unit's key", PROMPT)
 
     def test_the_prompt_routes_the_server_half_of_a_story_first(self):
         """Two stories went out as web-only units whose criteria needed a route and a column."""
@@ -1256,6 +1265,7 @@ class LocalHostTest(unittest.TestCase):
     def test_the_session_contract_follows_the_source_host(self):
         from springer_harness.providers.claude_code import PR_STEPS
         self.assertIn("Do not push", PR_STEPS["local"])
+        self.assertIn("Do not push", PR_STEPS["joins"])
         self.assertIn("spgr-create-pr", PR_STEPS["github"])
 
 

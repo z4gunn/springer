@@ -64,7 +64,8 @@ SCHEMA = {
                 "risk_reason": {"enum": [*PLAN_REASONS, None]}, "model_tier": {"enum": list(TIERS)},
                 "executable_check": {"type": ["string", "null"]},
                 "gating_commands": {"type": "array", "items": GATING},
-                "story_ids": {"type": "array", "items": {"type": "string"}}}}},
+                "story_ids": {"type": "array", "items": {"type": "string"}},
+                "joins": {"type": ["string", "null"]}}}},
         "gates": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
             "required": ["checkpoint_type", "prompt", "holds", "options"],
@@ -144,9 +145,16 @@ Rules for the schema:
   open_stories when you need what it produced.
 - A unit in blocked, gated, or planned behind a gate is waiting on a person, and the
   answer resumes that same unit. Never route its work again under a new key.
-- A unit whose PR is open (state gated) is not a reason to wait. Work that builds on it
-  depends_on its key: that unit's worktree starts from the open PR's branch, its own PR
-  stacks on that branch, and it merges after the first one. Route that work now.
+- A feature's code lands as one pull request, read once and merged once. The first code
+  unit of a feature in the batch opens it. Every later code unit of that feature (the
+  client half, the next story) sets joins to that unit's key and comes after it in the
+  list: its worktree starts from that pull request's branch and the harness adds its
+  commits to it. Route a feature's units in one batch, since a pull request a review has
+  read takes no more. Units of different features never join.
+- A unit whose PR is open (state gated) is not a reason to wait. Work of another feature
+  that builds on it depends_on its key: that unit's worktree
+  starts from the open PR's branch, its own PR stacks on that branch, and it merges after
+  the first one.
 - Before a frontend or mobile unit, check its story's criteria against the API spec and
   the default branch with Grep. A route, field, or column they need that is not there
   gets a backend unit first, and the client unit depends_on it. Never route a story that
@@ -175,6 +183,10 @@ def normalize(output, text=None):
     output["units"] = [{"expected_outcome": u.get("brief", "")[:200], "declared_paths": [], "depends_on": [],
                         "risk_baseline": "L0", "model_tier": "sonnet", "gating_commands": [], **u}
                        for u in output["units"]]
+    for unit in output["units"]:
+        # A reply parsed from text named the pull request it joins as a one-item list.
+        if isinstance(unit.get("joins"), list):
+            unit["joins"] = unit["joins"][0] if len(unit["joins"]) == 1 else None
     output["gates"] = [{"holds": [], "options": [{"option": "proceed", "consequence": "The held units start."}], **g}
                        for g in output["gates"]]
     return output
@@ -373,6 +385,9 @@ class OrchestratorPlanner:
             for dep in unit["depends_on"]:
                 if dep not in used and dep not in keys:
                     found.append(f"{unit['key']} depends on unknown key {dep}")
+            joins = unit.get("joins")
+            if joins and (joins == unit["key"] or (joins not in used and joins not in keys[:keys.index(unit["key"])])):
+                found.append(f"{unit['key']} joins {joins}, which is not an earlier unit's key")
             gating = unit.get("gating_commands") or []
             names = [g.get("name") for g in gating if isinstance(g, dict)]
             if len(names) != len(gating) or any(not isinstance(n, str) or not GATING_NAME.match(n) for n in names) \
@@ -396,7 +411,7 @@ class OrchestratorPlanner:
                            model_tier=u["model_tier"],
                            executable_check=u.get("executable_check"),
                            gating_commands=tuple(dict(g) for g in u.get("gating_commands") or ()),
-                           story_ids=tuple(u.get("story_ids") or ()))
+                           story_ids=tuple(u.get("story_ids") or ()), joins=u.get("joins") or None)
                  for u in output["units"]]
         # A gate may name work not planned yet (the direction review comes before the
         # units that need its answer). It holds what exists, and nothing new is

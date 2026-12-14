@@ -813,9 +813,13 @@ for about 55 of the run's 70 hours, because every open gate stopped all work.
 
 ## Gate batching and auto-merge
 
-The pr-merge gate fires per batch, where a batch is the set of stories the
-orchestrator co-scheduled onto one branch, or the whole page on brochure. It
-does not fire per story when several stories land in one PR.
+The pr-merge gate fires per feature, or per page on brochure. The first code
+unit of a feature opens the pull request and each later unit of that feature
+names it in `joins`: the harness adds that unit's commits to the open pull
+request, and the review, the risk score, and the gate wait until every
+joining unit has landed, then run once on the whole change. A pull request a
+review has read takes no more units. One run opened 93 pull requests for 51
+stories, and each took its own review, CI run, and restack.
 
 Risk, not the profile, decides who merges. Under autopilot, or with
 `auto_merge_on_green: true` in the run brief, the harness runs

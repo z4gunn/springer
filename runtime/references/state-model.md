@@ -74,7 +74,7 @@ States, in the order a healthy unit passes through them, with the side exits.
 | running | A session is alive for it | Worktree allocated, session spawned, dispatch event written | Session exits with a result or a handoff, or is found dead |
 | returned | A result, a handoff, or receipts exist on disk | Session exited | Check begins |
 | checking | The unit's gating commands run at the branch head, validation, failure classification, review package, risk scoring | Returned | A verdict is reached |
-| gated | Its PR is open and a gate decides the merge | Check passed and the unit produced a PR | Auto-merge (L0, L1) or the human answers (L2), in either case only after the Code Reviewer's verdict |
+| gated | Its PR is open and a gate decides the merge, or its commits joined another unit's open PR (`joined`) and it is done when that PR merges | Check passed and the unit produced a PR | Auto-merge (L0, L1) or the human answers (L2), in either case only after the Code Reviewer's verdict |
 | done | Merged, or the artifact it produced is confirmed | Merge or confirmation recorded | Terminal |
 | retry | Check found a defect, one bounded retry is spent | Classify returned defect | A fresh session at the unit's tier, second retry one tier up |
 | redispatch | Check found a transient, environment, or context failure, no retry spent | Classify returned one of those, or the session was abandoned | A fresh session, narrower brief on context |

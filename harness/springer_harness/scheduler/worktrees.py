@@ -299,6 +299,30 @@ class Worktrees:
         mine = set(own.stdout.splitlines())
         return [p for p in full if p in mine]
 
+    def join(self, unit_id, lead_id):
+        """Land the unit's commits on the branch of the pull request it joins, as a
+        fast-forward, so one pull request carries a feature's units. When that branch
+        moved on while the unit ran (another unit joined first), it is merged into the
+        unit's branch first, in the unit's own worktree. Returns None, or why it could
+        not, worded for the session that has to resolve it."""
+        mine, theirs = self.branch(unit_id), self.branch(lead_id)
+        if _git(self.project, "merge-base", "--is-ancestor", theirs, mine).returncode:
+            tree = self.path(unit_id)
+            if not self._intact(tree):
+                return f"{theirs} moved on and this unit's worktree is gone, so it cannot be merged in"
+            done = _git(tree, "-c", "user.name=Springer", "-c", "user.email=springer@local",
+                        "merge", "--no-edit", "--quiet", theirs)
+            if done.returncode:
+                _git(tree, "merge", "--abort")
+                return (f"this branch conflicts with {theirs}, the pull request it joins, which moved on while "
+                        f"this unit ran. Merge {theirs} into this branch, resolve the conflicts, and commit")
+        lead_tree = self.path(lead_id)
+        if self._intact(lead_tree):
+            done = _git(lead_tree, "merge", "--ff-only", "--quiet", mine)
+        else:
+            done = _git(self.project, "fetch", "--quiet", ".", f"{mine}:{theirs}")
+        return None if done.returncode == 0 else f"{theirs} could not take this branch: {done.stderr.strip()[-300:]}"
+
     def commit_declared(self, unit_id, declared, message):
         """Commit the declared repo files a session wrote and left uncommitted. An agent
         with no shell can write a docs file but cannot commit it. Run-store paths are the
