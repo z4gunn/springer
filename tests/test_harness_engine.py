@@ -694,7 +694,7 @@ class MergePolicyTest(EngineCase):
         self.assertRegex(closed["at"], r"^\d{4}-\d\d-\d\dT", "a time, not a ledger cursor")
 
     def test_a_story_unit_s_brief_quotes_its_acceptance_criteria(self):
-        """Run ecg-10's unit for a story built it without two checks its criteria named,
+        """The reference run's unit for a story built it without two checks its criteria named,
         because the brief only pointed at an artifact the unit could not read."""
         artifacts = self.project / "runs" / "earlier-run" / "artifacts"
         artifacts.mkdir(parents=True)
@@ -1693,7 +1693,7 @@ class CannedRunTest(EngineCase):
         engine = self.engine(canned_batches())
         engine.settings = lambda: {"ci_signal": "receipts", "release_command": "npm run deploy"}
         if foreign_gate:
-            # Run ecg-10's plan opened its own production-release gate, answered in its own words.
+            # The reference run's plan opened its own production-release gate, answered in its own words.
             own = engine.gates.open("production-release", "L3", [], "Redeploy?",
                                     [{"option": "Go: redeploy main", "consequence": "Ships."}])["content"]
             engine.gates.answer(own["checkpoint_id"], "Go: redeploy main", "channel:slack")

@@ -13,7 +13,7 @@ from springer_harness.providers.claude_code import expand_directories  # noqa: E
 
 class ExpandDirectoriesTest(unittest.TestCase):
     def test_a_directory_rule_names_the_scripts_its_interpreter_runs_not_the_data_files(self):
-        """Run ecg-10's units ran with `Bash(python3 verification/plex-OFL.txt:*)` and a rule
+        """The reference run's units ran with `Bash(python3 verification/plex-OFL.txt:*)` and a rule
         for every manifest, while the scripts sat beside them."""
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "verification"
@@ -29,7 +29,7 @@ class ExpandDirectoriesTest(unittest.TestCase):
 
 class TemplateAllowlistTest(unittest.TestCase):
     def test_a_reviewer_can_serve_a_static_build_on_loopback_and_read_a_merge_ahead(self):
-        """Run ecg-10's reviewers could not start a server, so axe and the captures never ran."""
+        """The reference run's reviewers could not start a server, so axe and the captures never ran."""
         allow = json.loads((REPO / "templates" / "project-settings.json").read_text())["permissions"]["allow"]
         self.assertIn("Bash(python3 -m http.server --bind 127.0.0.1:*)", allow)
         self.assertIn("Bash(git merge-tree:*)", allow)

@@ -849,7 +849,7 @@ class ControlPlaneTest(NotifyCase):
 
 class LogCommandTest(NotifyCase):
     def test_a_unit_that_skipped_result_md_still_shows_its_return(self):
-        """Four units of run ecg-10 wrote return.txt but no result.md."""
+        """Four units of the reference run wrote return.txt but no result.md."""
         from springer_harness.notify.slack import _log
         unit = self.tick_to_unit(self.run_id)
         session = self.engine.units.state(unit["unit_id"])["sessions"][-1]

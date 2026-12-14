@@ -17,7 +17,7 @@ def git(cwd, *args):
 
 
 class LocalStateTest(unittest.TestCase):
-    """Run ecg-10's units found no .venv/bin/python and no .impeccable/ in their trees."""
+    """The reference run's units found no .venv/bin/python and no .impeccable/ in their trees."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
