@@ -121,7 +121,10 @@
       }
     },
     "risk_reason": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "risk_baseline": {
       "type": "string",
@@ -214,6 +217,14 @@
         "null"
       ],
       "description": "Set on a review unit: the PR head commit it read. A re-review whose head still contains it reads only the changes since and checks the earlier findings."
+    },
+    "joins": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^U-[0-9]{4,}$",
+      "description": "The unit whose open pull request this unit's commits land in. A feature's units share one pull request, one review, and one merge gate. Null for a unit that opens its own."
     }
   },
   "additionalProperties": false

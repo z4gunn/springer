@@ -21,6 +21,7 @@ class UnitDraft:
     wall_clock_seconds: int = 3600
     gating_commands: tuple = ()  # {name, command, kind, count_regex?} the harness runs at Check
     story_ids: tuple = ()  # the backlog items the unit builds, so the board follows it
+    joins: str | None = None  # the key of the unit whose open pull request this unit's commits land in
 
 
 @dataclass

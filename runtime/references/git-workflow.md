@@ -42,7 +42,7 @@ spgr-git-commit owns commit discipline. Every commit is a single Conventional Co
 
 ## Pull requests
 
-spgr-create-pr opens the PR and spgr-review-pr and the Code Reviewer agent review it. One PR covers one story boundary, a change that crosses two stories is split into two PRs first. A PR stays under 400 meaningful changed lines, excluding generated files, lockfiles, and migrations. Before a PR is marked ready rather than draft, its gates are green: the suite passes, lint is clean, and the test-first order was followed. The description carries the what, the how-to-test steps, and the risks and mitigations, and every vertical agent whose domain the diff touches is auto-tagged for consultation.
+spgr-create-pr opens the PR and spgr-review-pr and the Code Reviewer agent review it. One PR covers one feature: the first unit opens it and the feature's later units join it, so it is reviewed and merged once. Before a PR is marked ready rather than draft, its gates are green: the suite passes, lint is clean, and the test-first order was followed. The description carries the what, the how-to-test steps, and the risks and mitigations, and every vertical agent whose domain the diff touches is auto-tagged for consultation.
 
 ## Merge criteria
 

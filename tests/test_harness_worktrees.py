@@ -167,3 +167,79 @@ class CarriedIgnoredTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnChangeTest(unittest.TestCase):
+    """A stacked unit recorded at L0 gated at L2 for the auth files its parent changed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.project = git_project(root / "acme")
+        self.trees = Worktrees(root / "home", "acme", self.project, "acme-1")
+
+    def commit(self, tree, name, text="x\n"):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
+        git(tree, "add", "-A")
+        git(tree, "commit", "-qm", name)
+
+    def test_a_stacked_unit_is_scored_on_its_own_commits_after_its_parent_lands_as_a_squash(self):
+        parent, parent_branch = self.trees.claim("U-0001", "main")
+        self.commit(parent, "src/auth/session.ts")
+        child, _ = self.trees.claim("U-0002", parent_branch)
+        self.commit(child, "docs/notes.md")
+        self.assertEqual(self.trees.changed_paths("U-0002", parent_branch), ["docs/notes.md"])
+        # The parent lands on main as a squash, so main holds its change under a new commit
+        # and the child's branch still carries the parent's own.
+        git(self.project, "merge", "--squash", parent_branch)
+        git(self.project, "commit", "-qm", "squash U-0001")
+        self.commit(self.project, "src/auth/session.ts", "moved on\n")
+        self.assertEqual(self.trees.changed_paths("U-0002", "main"), ["docs/notes.md"])
+
+    def test_a_unit_s_own_change_to_a_flagged_path_still_counts(self):
+        parent, parent_branch = self.trees.claim("U-0001", "main")
+        self.commit(parent, "src/ok.ts")
+        child, _ = self.trees.claim("U-0002", parent_branch)
+        self.commit(child, "src/auth/session.ts")
+        self.assertEqual(self.trees.changed_paths("U-0002", "main"), ["src/auth/session.ts"])
+        self.assertEqual(self.trees.changed_paths("U-0001", "main"), ["src/ok.ts"])
+
+
+class JoinTest(OwnChangeTest):
+    """A feature's units land on one branch, the one its pull request is open from."""
+
+    def head(self, branch):
+        return git(self.project, "rev-parse", branch).stdout.strip()
+
+    def test_a_unit_lands_on_the_branch_it_joins_and_a_second_merges_what_moved(self):
+        lead, lead_branch = self.trees.claim("U-0001", "main")
+        self.commit(lead, "api/roles.ts")
+        self.trees.release("U-0001")
+        first, first_branch = self.trees.claim("U-0002", lead_branch)
+        second, second_branch = self.trees.claim("U-0003", lead_branch)
+        self.commit(first, "web/Roles.tsx")
+        self.commit(second, "web/Team.tsx")
+        self.assertIsNone(self.trees.join("U-0002", "U-0001"))
+        self.assertEqual(self.head(lead_branch), self.head(first_branch), "a fast-forward")
+        self.assertIsNone(self.trees.join("U-0003", "U-0001"), "the branch moved, so it is merged in first")
+        self.assertEqual(self.head(lead_branch), self.head(second_branch))
+        files = git(self.project, "ls-tree", "-r", "--name-only", lead_branch).stdout.split()
+        self.assertLessEqual({"api/roles.ts", "web/Roles.tsx", "web/Team.tsx"}, set(files))
+        self.assertEqual(self.trees.changed_paths("U-0001", "main"), ["api/roles.ts", "web/Roles.tsx", "web/Team.tsx"])
+
+    def test_a_conflict_with_the_branch_it_joins_is_sent_back_to_the_unit_and_lands_nothing(self):
+        lead, lead_branch = self.trees.claim("U-0001", "main")
+        self.commit(lead, "api/roles.ts")
+        self.trees.release("U-0001")
+        first, _ = self.trees.claim("U-0002", lead_branch)
+        second, _ = self.trees.claim("U-0003", lead_branch)
+        self.commit(first, "web/shared.ts", "one\n")
+        self.commit(second, "web/shared.ts", "two\n")
+        self.assertIsNone(self.trees.join("U-0002", "U-0001"))
+        before = self.head(lead_branch)
+        problem = self.trees.join("U-0003", "U-0001")
+        self.assertIn("resolve the conflicts", problem)
+        self.assertEqual(self.head(lead_branch), before)
+        self.assertEqual(git(second, "status", "--porcelain").stdout, "", "the failed merge is undone")

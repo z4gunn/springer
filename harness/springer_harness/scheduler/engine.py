@@ -15,6 +15,7 @@ from pathlib import Path
 from ..check import review
 from ..check.gating import GatingRuns
 from ..check.mechanical import cannot_run, fails_at, hold_for_person, mechanical_check, needs_gating
+from .. import risk_rules
 from ..check.risk import LEVELS, baseline_for, triggers
 from ..check.verdict import ADDENDA, BLOCK, POLICY, REDISPATCH, RETRY, read_result, risk_for
 from ..common import agent_has_shell, artifact_header, iso, next_id, parse_iso, read_json, write_json
@@ -209,16 +210,16 @@ class RunEngine:
         return None
 
     def _tier(self, unit_id, state):
-        """The spec's tier, never below the agent's declared model (a review unit's tier
-        is the engine's, see _review_tier), one up on the second retry (a review's first),
-        or the tier a human raised to."""
+        """The model the unit's agent declares, and the spec's tier only for an agent that
+        declares none (a review unit's tier is the engine's, see _review_tier). One up
+        when the same failure sent the unit back twice running (a review's first failure),
+        or the tier a human raised to. One run's plans put 15 build units on opus and the
+        step-up put 52 more sessions there, most after two unrelated send-backs (a review
+        change, then a conflict with main), at three to four times a sonnet session."""
         spec = self._spec(unit_id)
-        index = TIERS.index(spec["model_tier"])
         declared = None if spec.get("review_of") else self._declared_tier(unit_id)
-        if declared:
-            index = max(index, TIERS.index(declared))
-        # A review the engine tiered steps up on its first failure, a unit on its second.
-        if state["retries_spent"] >= (1 if spec.get("review_of") else 2):
+        index = TIERS.index(declared or spec["model_tier"])
+        if (state["retries_spent"] >= 1) if spec.get("review_of") else self._same_failure_twice(state):
             index = min(index + 1, len(TIERS) - 1)
         for entry in self.ledger.read():
             line = entry.line
@@ -226,6 +227,13 @@ class RunEngine:
                     and line["args"].get("unit_id") == unit_id and line["args"].get("model_tier"):
                 index = max(index, TIERS.index(line["args"]["model_tier"]))
         return TIERS[index]
+
+    @staticmethod
+    def _same_failure_twice(state):
+        """True when the unit's last two send-backs name the same cause, numbers aside,
+        so 'CI failed on PR 12' twice counts and a review change after it does not."""
+        causes = [re.sub(r"\d+", "N", entry["reason"])[:60] for entry in state["history"] if entry["state"] == "retry"]
+        return len(causes) >= 2 and causes[-1] == causes[-2]
 
     def _base_for(self, unit_id):
         """Main, or the open PR branch of a dependency for a stacked unit. A review
@@ -235,9 +243,74 @@ class RunEngine:
             return self.units.state(reviewed)["pr"]["branch"]
         for dep in self._spec(unit_id)["dependencies"]:
             dep_state = self.units.state(dep)
+            if dep_state["state"] != "done" and dep_state.get("joined"):
+                return self.worktrees.branch(dep_state["joined"])
             if dep_state["state"] != "done" and dep_state.get("pr"):
                 return dep_state["pr"]["branch"]
         return self.worktrees.default_branch()
+
+    # --- one pull request for a feature's units ---
+
+    def _followers(self, lead_id):
+        """The units whose commits land in this unit's pull request (spec `joins`). A
+        spec never changes, so each is read once."""
+        cache = self.__dict__.setdefault("_joins", {})
+        for unit_id in self.units.ids():
+            if unit_id not in cache:
+                cache[unit_id] = self._spec(unit_id).get("joins")
+        return [u for u, lead in cache.items() if lead == lead_id]
+
+    def _followers_open(self, lead_id):
+        """True while a unit that joins this pull request has not landed in it yet. The
+        review and the merge wait, so the change is read once, whole."""
+        for unit_id in self._followers(lead_id):
+            state = self.units.state(unit_id)
+            if state["state"] not in ("done", "cancelled") and not state.get("joined") and not is_terminal(state):
+                return True
+        return False
+
+    def _change_outcome(self, unit_id):
+        """What the pull request is for: the unit's outcome and each joined unit's."""
+        outcome = self._spec(unit_id)["expected_outcome"]
+        joined = [self._spec(u)["expected_outcome"] for u in self._followers(unit_id) if self.units.state(u).get("joined")]
+        return outcome + "".join(f"\n\nAlso in this pull request: {text}" for text in joined)
+
+    def _join(self, unit_id, state, lead_id, level, result):
+        """Land a checked unit in the pull request it joins. Returns True when the unit
+        was moved (joined, sent back, or blocked) and False when it has to wait. 93 pull
+        requests for 51 stories each took a review, a CI run, and often a gate and a
+        restack, and a story's server and client halves were never read together."""
+        lead = self.units.state(lead_id)
+        if lead["state"] in ("done", "cancelled"):
+            self._block(unit_id, state, f"the pull request it joins ({lead_id}) is {lead['state']}, so its commits "
+                                        "have nowhere to land")
+            return True
+        if lead["state"] != "gated" or self._review_pending(lead):
+            return False  # the lead is being fixed or read, and the join follows it
+        problem = self.worktrees.join(unit_id, lead_id)
+        if problem:
+            self._on_failure(unit_id, state, CheckResult(status="fail", failure_class="defect", detail=problem))
+            return True
+        risk_path = self.units.unit_dir(lead_id) / "risk.json"
+        risk = read_json(risk_path) or {"level": "L0", "triggers": [], "findings": []}
+        mine = read_json(self.units.unit_dir(unit_id) / "risk.json") or {}
+        risk["level"] = max(risk["level"], level, key=LEVELS.index)
+        risk["triggers"] = sorted({*risk.get("triggers", []), *mine.get("triggers", [])})
+        risk["findings"] = list(risk.get("findings", [])) + list(result.findings)
+        risk.pop("review", None)
+        write_json(risk_path, risk)
+        number = (lead.get("pr") or {}).get("number")
+        self.ledger.append("joined", unit_id=unit_id, lead=lead_id, pr=number)
+        self.units.transition(unit_id, "gated", f"joined the pull request of {lead_id}", joined=lead_id)
+        if lead.get("reviews"):
+            # A review read the pull request before this unit landed in it, so it is
+            # read again with the new commits, as after any new head.
+            self.units.save({**self.units.state(lead_id), "rereview": True})
+        if number is not None and hasattr(self.source_host, "push") and not self._followers_open(lead_id):
+            # One push once the last unit lands, so CI runs once on the whole change.
+            self.source_host.push(self.project_slug, self.worktrees.branch(lead_id))
+        self._release(unit_id)
+        return True
 
     def open_units(self):
         return [self.units.state(u) for u in self.units.ids()]
@@ -409,16 +482,20 @@ class RunEngine:
             # touched: a fix retry that annotated lint lines scored a migration PR L1.
             result = dataclasses.replace(result, touched_paths=tuple(sorted({*result.touched_paths, *changed})))
         reason = spec.get("risk_reason")
-        level = risk_for(result, spec["risk_baseline"], reason)
+        rules = self._risk_rules()
+        level = risk_for(result, spec["risk_baseline"], reason, rules)
         planned = [f"plan:{reason}"] if baseline_for(spec["risk_baseline"], reason) == "L2" else []
         write_json(self.units.unit_dir(unit_id) / "risk.json",
-                   {"level": level, "triggers": triggers(result.touched_paths) + planned,
+                   {"level": level, "triggers": triggers(result.touched_paths, rules) + planned,
                     "findings": list(result.findings)})
         if self._lands_nothing(unit_id, result):
             # Nothing of its own to land. Its findings are in the run store, and a stacked
             # parent's code is that parent's change, never a second one.
             self.units.transition(unit_id, "done", "no change of its own")
             self._release(unit_id)
+            return
+        if spec.get("joins"):
+            self._join(unit_id, state, spec["joins"], level, result)
             return
         code = [] if result.outcome == "pr" or not self.worktrees.path(unit_id).exists() \
             else self.worktrees.code_paths(unit_id)
@@ -515,12 +592,14 @@ class RunEngine:
         head = self._branch_head(pr["branch"])
         earlier = self._earlier_review(unit_id, state, head)
         base = earlier["head"] if earlier else pr.get("base") or self.worktrees.default_branch()
+        declared = [*spec["declared_paths"], *(path for u in self._followers(unit_id)
+                                               for path in self._spec(u)["declared_paths"])]
         problem = review.cut_package(self.project_path, base, pr["branch"], out,
-                                     spec["declared_paths"]) if self._mechanical() else None
+                                     declared) if self._mechanical() else None
         session_dir = self.sessions(unit_id).dir(state["sessions"][-1])
         report = session_dir / "return.txt"
         brief = review.BRIEF.format(number=pr["number"], unit_id=unit_id, branch=pr["branch"], base=pr.get("base"),
-                                    expected=spec["expected_outcome"],
+                                    expected=self._change_outcome(unit_id),
                                     package=out if problem is None else f"not cut ({problem}), so read the diff",
                                     report=report.read_text()[-4000:] if report.exists() else "(no report)",
                                     artifacts=self.run_dir / "artifacts")
@@ -535,7 +614,8 @@ class RunEngine:
                            "budget": {"tokens": 200000, "wall_clock_seconds": 1800}, "risk_baseline": "L0",
                            "dependencies": [], "executable_check": None, "review_of": unit_id,
                            "review_session": state["sessions"][-1], "reviewed_head": head})
-        self.units.save({**self.units.state(unit_id), "reviews": state.get("reviews", []) + [review_id]})
+        self.units.save({**{k: v for k, v in self.units.state(unit_id).items() if k != "rereview"},
+                         "reviews": state.get("reviews", []) + [review_id]})
         self.ledger.append("review_opened", unit_id=unit_id, review_unit=review_id, pr=pr["number"])
 
     def _review_tier(self, unit_id, state):
@@ -582,7 +662,8 @@ class RunEngine:
         """True when a review was opened for the PR's current attempt. A retry pushes a
         new head from a new session, so a review of an earlier session does not count."""
         reviews = state.get("reviews") or []
-        return bool(reviews) and self._spec(reviews[-1]).get("review_session") == state["sessions"][-1]
+        return bool(reviews) and not state.get("rereview") \
+            and self._spec(reviews[-1]).get("review_session") == state["sessions"][-1]
 
     def _review_pending(self, state):
         reviews = state.get("reviews") or []
@@ -769,6 +850,11 @@ class RunEngine:
 
     # --- step 6: resolve gates ---
 
+    def _risk_rules(self):
+        """The project's own path rules, which a gate answer's rule change writes. Read
+        each time, so a ruling takes effect on the next pull request scored."""
+        return read_json(Path(self.project_path) / risk_rules.FILE) or {}
+
     def _level(self, unit_id):
         """The level Check recorded, raised when the PR's branch now changes a path the
         risk rules flag. A PR scored before Check read the branch diff, or whose branch
@@ -777,7 +863,8 @@ class RunEngine:
         pr = self.units.state(unit_id).get("pr") or {}
         if not pr.get("branch") or self._spec(unit_id).get("review_of"):
             return recorded
-        if not triggers(self.worktrees.changed_paths(unit_id, pr.get("base") or self._base_for(unit_id))):
+        if not triggers(self.worktrees.changed_paths(unit_id, pr.get("base") or self._base_for(unit_id)),
+                        self._risk_rules()):
             return recorded
         return max(recorded, "L2", key=LEVELS.index)
 
@@ -790,6 +877,8 @@ class RunEngine:
         paused = self.paused()
         for state in self.units.by_state("gated"):
             unit_id = state["unit_id"]
+            if state.get("joined"):
+                continue  # its commits are in another unit's pull request, which decides for it
             if (state.get("pr") or {}).get("number") is None:
                 # A session that reported a PR without opening it, gated before the host
                 # could open one. Open it now, or try again next tick.
@@ -802,6 +891,8 @@ class RunEngine:
                     continue
                 self.units.save(state)
                 self.ledger.append("pr_opened", unit_id=unit_id, pr=state["pr"]["number"])
+            if self._followers_open(unit_id):
+                continue  # units that join this pull request are still landing in it
             # Opened here rather than at Check, so a crash between the two is repaired
             # on the next tick, and a PR gated before reviews existed gets one too.
             if self._reviews() and not self._reviewed_head(state):
@@ -848,7 +939,7 @@ class RunEngine:
         risk = read_json(self.units.unit_dir(unit_id) / "risk.json") or {}
         session_dir = self.sessions(unit_id).dir(state["sessions"][-1])
         response = session_dir / "return.txt"
-        context = {"task": self._spec(unit_id)["expected_outcome"], "findings": risk.get("findings", []),
+        context = {"task": self._change_outcome(unit_id), "findings": risk.get("findings", []),
                    "triggers": risk.get("triggers", []),
                    "builder_response": response.read_text() if response.exists() else "",
                    "unit_id": unit_id, "design_session": False, "review": risk.get("review")}
@@ -876,6 +967,10 @@ class RunEngine:
             return
         self.ledger.append("merge", unit_id=unit_id, pr=number, sha=sha)
         self.units.transition(unit_id, "done", f"merged at {level}", merge={"sha": sha, "at": iso(self.now())})
+        for joined in self._followers(unit_id):
+            if self.units.state(joined)["state"] == "gated" and self.units.state(joined).get("joined") == unit_id:
+                self.units.transition(joined, "done", f"merged at {level} in the pull request of {unit_id}",
+                                      pr=state["pr"], merge={"sha": sha, "at": iso(self.now())})
         self.close_stories()
         if level == "L1":
             self.gates.open("routine-decision", "L1", [], f"{unit_id} merged at L1", [
@@ -1206,7 +1301,7 @@ class RunEngine:
             state = self.units.state(dep)
             if state["state"] == "cancelled" or (state["state"] == "blocked" and is_terminal(state)):
                 return None
-            if state["state"] != "done" and not (state["state"] == "gated" and state.get("pr")):
+            if state["state"] != "done" and not (state["state"] == "gated" and (state.get("pr") or state.get("joined"))):
                 return False
         return True
 
@@ -1268,6 +1363,10 @@ class RunEngine:
                     "executable_check": draft.executable_check,
                     "gating_commands": [dict(g) for g in draft.gating_commands],
                     "story_ids": list(draft.story_ids)}
+            lead = self._lead_for(draft, new_keys)
+            if lead:
+                spec["joins"] = lead
+                spec["dependencies"] = list(dict.fromkeys([lead, *spec["dependencies"]]))
             self.units.create(spec)
             routed.append({"agent": draft.agent, "unit_id": unit_id, "expected_outcome": draft.expected_outcome,
                            "workstream": draft.workstream, "input_artifact_refs": []})
@@ -1279,6 +1378,21 @@ class RunEngine:
                             artifact_ref=draft.artifact_ref, decisions=[dict(d) for d in draft.decisions] or None,
                             context={"design_session": draft.checkpoint_type in ("direction-review", "taste-review",
                                                                                  "structure-confirmation")})
+
+    def _lead_for(self, draft, new_keys):
+        """The unit whose pull request the draft joins, or None for one that opens its own.
+        A unit that names a joining unit joins the same pull request. A pull request that
+        is finished, or that a review has already read, takes no more: what was read is
+        what merges, so the unit stacks on it through depends_on as before."""
+        unit_id = self.keys.get(draft.joins) if draft.joins else None
+        if unit_id is None or unit_id not in self.units.folders():
+            return None
+        unit_id = self._spec(unit_id).get("joins") or unit_id
+        state = self.units.state(unit_id)
+        if state["state"] in ("done", "cancelled") or state.get("reviews") or self._spec(unit_id).get("review_of"):
+            self.ledger.append("join_refused", key=draft.key, lead=unit_id, state=state["state"])
+            return None
+        return unit_id
 
     # --- step 9: dispatch ---
 
@@ -1409,7 +1523,9 @@ class RunEngine:
                                env={"SPRINGER_PROJECT_DIR": str(self.project_path), "SPRINGER_RUN_ID": self.run_id,
                                     "SPRINGER_SESSION_DIR": str(store.dir(session_id)),
                                     "SPRINGER_BRANCH": self.worktrees.branch(unit_id), "SPRINGER_BASE": self._base_for(unit_id),
-                                    "SPRINGER_SOURCE_HOST": getattr(self.source_host, "name", "github")})
+                                    "SPRINGER_SOURCE_HOST": getattr(self.source_host, "name", "github"),
+                                    **({"SPRINGER_JOINS": self.worktrees.branch(spec["joins"])}
+                                       if spec.get("joins") else {})})
         handle = self.provider.spawn(request)
         self.handles[(unit_id, session_id)] = handle
         store.create(self.provider.name, handle.model, tier, handle.pid, handle.provider_session_id, session_id)
@@ -1580,6 +1696,11 @@ class RunEngine:
             self._kill_session(unit_id, state)
         self.units.transition(unit_id, "cancelled", f"cancelled by {by}", cancelled_by=by)
         self._release(unit_id)
+        for joined in self._followers(unit_id):
+            if self.units.state(joined).get("joined") == unit_id and self.units.state(joined)["state"] == "gated":
+                # Its commits are in the cancelled pull request and nowhere else.
+                self.units.transition(joined, "cancelled", f"its pull request ({unit_id}) was cancelled by {by}",
+                                      cancelled_by=by)
 
     def cancel_run(self, by):
         """Stop everything and end the run, so a new one can start. An open PR is left

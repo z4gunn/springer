@@ -32,7 +32,7 @@ Open one pull request and record it as a pull-request artifact the Code Reviewer
 
 2. Check the story boundary. Confirm the diff maps to the stories in `story_ids` and does not bundle unrelated work. If it crosses two stories, stop and split before opening, since a reviewer cannot approve two stories under one decision.
 
-3. Check the PR size. The guideline is under 400 changed lines, excluding generated files, lockfiles, and migrations. If the change exceeds that, split it at a story boundary and open the smaller PR first. Record the split in the decision log.
+3. Check the PR scope. A PR carries what the brief asked for and nothing else, and later units of the same feature join it. Record the changed-line count, excluding generated files, lockfiles, and migrations, in the description. Never ask a person to waive a size.
 
 4. Confirm the gate is green before opening as ready. Run spgr-run-tests and confirm the suite passes, confirm the lint is clean via spgr-lint-code, and confirm the test-first order was followed (the failing acceptance test preceded the implementation). Set the checklist booleans from these results, not from intention. Open a draft PR instead when the work is incomplete and needs early feedback.
 

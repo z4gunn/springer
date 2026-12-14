@@ -156,6 +156,18 @@
         "pattern": "^U-[0-9]{4,}$"
       },
       "description": "The review units opened for this unit's PR, oldest first. The PR waits while the newest is not terminal."
+    },
+    "joined": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^U-[0-9]{4,}$",
+      "description": "Set once the unit's commits landed on the branch of this unit's pull request. The unit stays gated with no pull request of its own and is done when that one merges."
+    },
+    "rereview": {
+      "type": "boolean",
+      "description": "Set when a unit joined this unit's pull request after a review read it, so the next tick opens another review of the new head."
     }
   },
   "additionalProperties": false,

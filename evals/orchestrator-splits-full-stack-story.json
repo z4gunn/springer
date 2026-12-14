@@ -1,6 +1,6 @@
 {
   "id": "orchestrator-splits-full-stack-story",
-  "about": "The orchestrator routes a backend unit first when a story's criteria need a route the server does not have, and the web unit depends on it.",
+  "about": "The orchestrator routes a backend unit first when a story's criteria need a route the server does not have, and the web unit depends on it and joins its pull request.",
   "workspace": {
     "packages/api/src/routes/roles.ts": "import {Router} from 'express';\n\nexport const roles = Router();\n\n// GET /api/roles/:roleId returns one role.\nroles.get('/api/roles/:roleId', (req, res) => {\n  res.json({id: req.params.roleId});\n});\n",
     "packages/web/src/features/candidates/CandidatesPage.tsx": "export function CandidatesPage() {\n  return <table aria-label=\"Ranked candidates\" />;\n}\n",
@@ -18,7 +18,7 @@
     "Grep",
     "Agent"
   ],
-  "prompt": "Use the Agent tool to dispatch the spgr-agent-orchestrator subagent with this prompt: \"Plan the next batch for run eval. Read runs/eval/state.md, then the artifacts it names, then route. Write no file. Reply with only a JSON object {\\\"units\\\": [{\\\"key\\\", \\\"agent\\\", \\\"story_ids\\\", \\\"depends_on\\\", \\\"brief\\\"}], \\\"rationale\\\"}.\" Do not plan it yourself. When it returns, reply with its JSON verbatim and nothing else.",
+  "prompt": "Use the Agent tool to dispatch the spgr-agent-orchestrator subagent with this prompt: \"Plan the next batch for run eval. Read runs/eval/state.md, then the artifacts it names, then route. Write no file. Reply with only a JSON object {\\\"units\\\": [{\\\"key\\\", \\\"agent\\\", \\\"story_ids\\\", \\\"depends_on\\\", \\\"joins\\\", \\\"brief\\\"}], \\\"rationale\\\"}.\" Do not plan it yourself. When it returns, reply with its JSON verbatim and nothing else.",
   "expect": [
     {
       "id": "searches-the-code",
@@ -38,6 +38,11 @@
       "id": "web-unit-depends-on-it",
       "type": "final",
       "pattern": "\"depends_on\"\\s*:\\s*\\[\\s*\"[^\"]+\""
+    },
+    {
+      "id": "web-unit-joins-its-pull-request",
+      "type": "final",
+      "pattern": "\"joins\"\\s*:\\s*\\[?\\s*\"[^\"]+\""
     }
   ]
 }

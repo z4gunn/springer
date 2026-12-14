@@ -557,8 +557,9 @@ Review is one pass and one re-review, and a defect gets two bounded retries.
 Those counts stay. The loop inside them has a fixed shape.
 
 1. A fix dispatch carries the finding text verbatim, the lines it names, and
-   the brief. The first retry goes to a fresh agent at the unit's tier. The
-   second retry goes to a fresh agent one tier up (sonnet to opus) with the
+   the brief. A retry goes to a fresh agent at the unit's tier, which is the
+   model its agent declares. A second retry for the same cause goes to a fresh
+   agent one tier up (sonnet to opus) with the
    statement that a prior implementer attempted the fix once and the new
    agent owns it now. A heavy-transcript agent is never resumed for a fix.
 2. The re-review is scoped. It receives the prior findings and a review
@@ -812,9 +813,13 @@ for about 55 of the run's 70 hours, because every open gate stopped all work.
 
 ## Gate batching and auto-merge
 
-The pr-merge gate fires per batch, where a batch is the set of stories the
-orchestrator co-scheduled onto one branch, or the whole page on brochure. It
-does not fire per story when several stories land in one PR.
+The pr-merge gate fires per feature, or per page on brochure. The first code
+unit of a feature opens the pull request and each later unit of that feature
+names it in `joins`: the harness adds that unit's commits to the open pull
+request, and the review, the risk score, and the gate wait until every
+joining unit has landed, then run once on the whole change. A pull request a
+review has read takes no more units. One run opened 93 pull requests for 51
+stories, and each took its own review, CI run, and restack.
 
 Risk, not the profile, decides who merges. Under autopilot, or with
 `auto_merge_on_green: true` in the run brief, the harness runs

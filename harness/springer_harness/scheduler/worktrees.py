@@ -278,12 +278,50 @@ class Worktrees:
             target.unlink()
 
     def changed_paths(self, unit_id, base):
-        """Every path the unit's branch changes against the base its PR targets. A retry
+        """The paths the unit's own commits change against the base its PR targets. A retry
         session reports only the files it touched, and a PR scored from that lost the
-        migration its first session added."""
+        migration its first session added. A stacked branch carries its parent's commits
+        until it is restacked, and scored on the whole diff a docs unit gated for the
+        parent's auth files. So only commits made since the branch was created count,
+        merges and anything the base or the default branch holds left out. A branch
+        whose reflog no longer records its creation is scored on the whole diff."""
         branch = self.branch(unit_id)
         done = _git(self.project, "diff", "--name-only", f"{base}...{branch}")
-        return [] if done.returncode else [p for p in done.stdout.splitlines() if p]
+        full = [] if done.returncode else [p for p in done.stdout.splitlines() if p]
+        created = self.created_at(branch)
+        if not created or not full:
+            return full
+        held = [f"^{ref}" for ref in dict.fromkeys([base, self.default_branch(), f"origin/{self.default_branch()}"])
+                if _git(self.project, "rev-parse", "--verify", "--quiet", ref).returncode == 0]
+        own = _git(self.project, "log", "--no-merges", "--format=", "--name-only", f"{created}..{branch}", *held)
+        if own.returncode:
+            return full
+        mine = set(own.stdout.splitlines())
+        return [p for p in full if p in mine]
+
+    def join(self, unit_id, lead_id):
+        """Land the unit's commits on the branch of the pull request it joins, as a
+        fast-forward, so one pull request carries a feature's units. When that branch
+        moved on while the unit ran (another unit joined first), it is merged into the
+        unit's branch first, in the unit's own worktree. Returns None, or why it could
+        not, worded for the session that has to resolve it."""
+        mine, theirs = self.branch(unit_id), self.branch(lead_id)
+        if _git(self.project, "merge-base", "--is-ancestor", theirs, mine).returncode:
+            tree = self.path(unit_id)
+            if not self._intact(tree):
+                return f"{theirs} moved on and this unit's worktree is gone, so it cannot be merged in"
+            done = _git(tree, "-c", "user.name=Springer", "-c", "user.email=springer@local",
+                        "merge", "--no-edit", "--quiet", theirs)
+            if done.returncode:
+                _git(tree, "merge", "--abort")
+                return (f"this branch conflicts with {theirs}, the pull request it joins, which moved on while "
+                        f"this unit ran. Merge {theirs} into this branch, resolve the conflicts, and commit")
+        lead_tree = self.path(lead_id)
+        if self._intact(lead_tree):
+            done = _git(lead_tree, "merge", "--ff-only", "--quiet", mine)
+        else:
+            done = _git(self.project, "fetch", "--quiet", ".", f"{mine}:{theirs}")
+        return None if done.returncode == 0 else f"{theirs} could not take this branch: {done.stderr.strip()[-300:]}"
 
     def commit_declared(self, unit_id, declared, message):
         """Commit the declared repo files a session wrote and left uncommitted. An agent

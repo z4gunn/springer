@@ -82,6 +82,11 @@ PR_STEPS = {
     "local": "When the outcome is a pull request, leave your commits on this branch. Do not push and do not "
              "open a PR: the harness opens a local change against {base}, reviews it, and merges it. Put the "
              "branch and base in result.json with no number.",
+    # A unit whose commits land in the pull request another unit of its feature opened.
+    "joins": "Your work joins the pull request open from {base}, which already holds the earlier units of this "
+             "feature. Leave your commits on this branch. Do not push and do not open a PR: the harness adds "
+             "your commits to that pull request, and it is reviewed and merged once, whole. Set the outcome to "
+             "pr and put the branch and base in result.json with no number.",
 }
 # What every session leaves for Check, in the session directory the brief names.
 OUTPUT_CONTRACT = """
@@ -352,8 +357,9 @@ class ClaudeCodeProvider:
                                           env.get("SPRINGER_RUN_ID", ""),
                                           branch=env.get("SPRINGER_BRANCH", f"unit/{request.unit_id}"),
                                           base=env.get("SPRINGER_BASE", "main"),
-                                          pr_step=PR_STEPS.get(env.get("SPRINGER_SOURCE_HOST"), PR_STEPS["github"])
-                                          .format(base=env.get("SPRINGER_BASE", "main")))
+                                          pr_step=PR_STEPS.get("joins" if env.get("SPRINGER_JOINS")
+                                                               else env.get("SPRINGER_SOURCE_HOST"), PR_STEPS["github"])
+                                          .format(base=env.get("SPRINGER_JOINS") or env.get("SPRINGER_BASE", "main")))
         if not agent_has_shell(request.cwd, request.agent):
             contract += NO_SHELL.format(branch=env.get("SPRINGER_BRANCH", f"unit/{request.unit_id}"))
         brief_path.write_text(request.brief.rstrip() + "\n" + contract)
