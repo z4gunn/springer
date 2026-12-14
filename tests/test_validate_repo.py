@@ -213,6 +213,16 @@ class ValidateRepoTest(unittest.TestCase):
         self.assertIn("voice", out)
         self.assertIn("em-dash at line", out)
 
+    def test_home_directory_path_fails_and_a_placeholder_owner_passes(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "ok.sh").write_text("cp /Users/someone/notes.txt . && ls ~/.springer /home/<name>/x\n")
+        self.assertNotIn("privacy", run_validator(self.root)[1])
+        (scripts / "leak.sh").write_text("echo hi\ncd /Users/" + "jdoe/Repos/vault\n")
+        out = run_validator(self.root)[1]
+        self.assertIn("privacy (1)", out)
+        self.assertIn("scripts/leak.sh: home-directory path at line 2", out)
+
     def test_shared_reference_needs_contents_when_long(self):
         (self.root / "runtime" / "references" / "big.md").write_text("# Big\n" + "t\n" * 120)
         self.assertIn("references (1)", run_validator(self.root)[1])

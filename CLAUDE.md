@@ -116,7 +116,7 @@ Guidance:
 
 ### Per-Artifact Checklist
 
-Run this checklist on every artifact before it is committed. The shape rules in it (frontmatter keys, the description cap, the catalog budget, skill reachability, the body cap, reference depth and contents, agent model and tools, the em-dash ban) are enforced by `python3 scripts/validate-repo.py`, which CI runs with `runtime/schemas/validate.py --self-check` and `python3 -m unittest discover -s tests -t tests` on every push. A harness script or hook change ships with a test in `tests/`.
+Run this checklist on every artifact before it is committed. The shape rules in it (frontmatter keys, the description cap, the catalog budget, skill reachability, the body cap, reference depth and contents, agent model and tools, the em-dash ban, no home-directory path in a tracked file) are enforced by `python3 scripts/validate-repo.py`, which CI runs with `runtime/schemas/validate.py --self-check` and `python3 -m unittest discover -s tests -t tests` on every push. A harness script or hook change ships with a test in `tests/`.
 - [ ] Started from a template, not a blank file
 - [ ] Name matches the file or directory, lowercase-kebab, `spgr-` prefix, globally unique
 - [ ] Skill frontmatter is `name` and `description`, plus `disable-model-invocation: true` unless the main session invokes it. Agent declares `tools` at least privilege and `model`
@@ -158,4 +158,5 @@ Each item is a prerequisite for the next.
 - Commit directly to `main`. Push after a unit of work is complete. A branch and PR are opt-in. This governs maintaining the Springer repository itself. Applications Springer builds follow the trunk-based pull-request workflow in `.claude/references/git-workflow.md`, where `main` is protected and every change lands through a reviewed PR.
 - Use conventional commit messages, scoped by what changed (e.g. `feat(agent): build spgr-agent-architect`, `chore(schemas): add prd schema`).
 - Never commit secrets or `.env`.
+- This repository is public. Never write a home-directory path, a personal email, or the name of a private project instance into a tracked file, a commit message, or a pull request. Write `~/` or a placeholder path, and say "the reference run" or "a live project instance". `validate-repo.py` fails a tracked file that carries a home-directory path.
 - The full project roadmap and the methodology research that motivates it live in a private vault and are not required to work in this repository.

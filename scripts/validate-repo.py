@@ -32,6 +32,9 @@ Rules checked (the guidance rules that need judgment are not here):
   agent model         one of haiku, sonnet, opus
   agent skill path    the body states how a skill name resolves to its file
   voice               no em-dash in any authored markdown
+  privacy             no home-directory path in any tracked file, because this
+                      repository is public and a home path names its author's
+                      machine and the folders beside the checkout
   skill routing       no two skill descriptions closer than the overlap cap
                       (TF-IDF cosine), because the router picks by description
   references          a shared reference over 100 lines opens with a Contents
@@ -41,6 +44,7 @@ Rules checked (the guidance rules that need judgment are not here):
 import itertools
 import math
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,6 +55,11 @@ BODY_CAP = 500
 TOC_THRESHOLD = 100
 MODELS = {"haiku", "sonnet", "opus"}
 EM_DASH = "—"
+# A home directory on macOS or Linux. A placeholder owner is how an example or a
+# test fixture writes one.
+HOME_PATH = re.compile(r"/(?:Users|home)/([A-Za-z0-9_.-]+)/")
+PLACEHOLDER_OWNERS = {"someone", "you", "me", "name", "user", "username", "example", "runner", "shared"}
+WALK_SKIP = {".git", "runs", "node_modules", ".venv", "__pycache__"}
 AUX_NAMES = re.compile(r"^(readme|changelog|install|installation|setup|contributing|process)(\..*)?$", re.I)
 # The source of each runtime directory in this checkout. An instance installs
 # them under .claude/, which is why the path an agent body states, the one it
@@ -311,6 +320,33 @@ def check_voice(root, report):
             report.fail("voice", str(path.relative_to(root)), f"em-dash at line {first}")
 
 
+def tracked_files(root):
+    """The files git tracks, which are the ones a push publishes. A tree that is not
+    a git checkout, a test fixture, is walked instead."""
+    try:
+        listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        listed = None
+    if listed is not None and listed.returncode == 0 and (root / ".git").exists():
+        return [root / name for name in listed.stdout.split("\0") if name]
+    return [p for p in root.rglob("*") if not WALK_SKIP.intersection(p.relative_to(root).parts)]
+
+
+def check_privacy(root, report):
+    for path in sorted(tracked_files(root)):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            owners = [o for o in HOME_PATH.findall(line) if o.lower() not in PLACEHOLDER_OWNERS]
+            if owners:
+                report.fail("privacy", str(path.relative_to(root)), f"home-directory path at line {number}")
+                break
+
+
 def main(argv):
     root = Path(argv[1]).resolve() if len(argv) > 1 else Path(__file__).resolve().parents[1]
     if not (root / SKILLS_DIR).is_dir():
@@ -325,6 +361,7 @@ def main(argv):
     check_agents(root, report)
     check_references(root, report)
     check_voice(root, report)
+    check_privacy(root, report)
     return report.print(root)
 
 
