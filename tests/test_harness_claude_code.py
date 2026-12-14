@@ -614,12 +614,53 @@ class OrchestratorTest(FakeBinCase):
         decided = {"checkpoint_type": "direction-review", "decision_prompt": "Pick", "holds": [],
                    "response": {"option": "Accept all recommended", "authoritative": "decisions"},
                    "decisions": [{"decision_id": "ARCH", "prompt": "Which option?", "response": "OPT-1"}]}
-        plain = {**decided, "response": {"option": "approve"}, "decisions": []}
+        plain = {**decided, "response": {"option": "Use the second layout"}, "decisions": []}
         (artifacts / "G-0001.json").write_text(json.dumps({"content": decided}))
         (artifacts / "G-0002.json").write_text(json.dumps({"content": plain}))
         first, second = self.planner.state()["gates"]
         self.assertIn("summary only", first["answer_rule"])
         self.assertNotIn("answer_rule", second)
+
+    def test_the_run_state_keeps_open_work_in_full_and_finished_work_short(self):
+        """One run's plan prompt grew from 16k characters to 735k, nearly all of it
+        finished units, approved merge gates, and every earlier rationale."""
+        run = self.project / "runs/acme-1"
+        (run / "artifacts").mkdir(parents=True)
+        (run / "plan").mkdir(parents=True)
+
+        def unit(n, state, **spec):
+            folder = run / "units" / f"U-{n:04d}" / "sessions" / "S-0001"
+            folder.mkdir(parents=True)
+            (folder / "return.txt").write_text(f"return of {n}")
+            (folder.parents[1] / "spec.json").write_text(json.dumps(
+                {"unit_id": f"U-{n:04d}", "agent": "spgr-agent-backend-developer", "expected_outcome": "x" * 400, **spec}))
+            (folder.parents[1] / "state.json").write_text(json.dumps({"state": state, "sessions": ["S-0001"]}))
+
+        for n in range(1, 31):
+            unit(n, "done")
+        unit(31, "done", review_of="U-0030")
+        unit(32, "gated")
+        unit(33, "running", review_of="U-0032")
+        answers = [{"option": "approve"}, {"option": "retry"}, {"option": "approve", "free_text": "split it next time"},
+                   {"option": "approve", "rule_change": "low ^docs/"}, None]
+        for n, response in enumerate(answers, 1):
+            (run / "artifacts" / f"G-{n:04d}.json").write_text(json.dumps({"content": {
+                "checkpoint_type": "pr-merge", "decision_prompt": f"gate {n}", "holds": [], "response": response}}))
+        (run / "artifacts" / "E-0001.json").write_text("{}")
+        (run / "artifacts" / "prd.json").write_text("{}")
+        for n in range(1, 9):
+            (run / "plan" / f"plan-{n:03d}.json").write_text(json.dumps({"output": {"rationale": f"why {n}"}}))
+        state = self.planner.state()
+        self.assertEqual([u["unit_id"] for u in state["units"]], ["U-0032", "U-0033"])
+        self.assertEqual(state["units"][0]["return"], "return of 32")
+        finished = state["finished_units"]
+        self.assertEqual(len(finished), 30, "a finished review is left out")
+        self.assertNotIn("return", finished[0])
+        self.assertLess(len(finished[0]["expected_outcome"]), 200)
+        self.assertEqual(finished[-1]["return"], "return of 30")
+        self.assertEqual([g["prompt"] for g in state["gates"]], ["gate 3", "gate 4", "gate 5"])
+        self.assertEqual(state["artifacts"], ["prd.json"])
+        self.assertEqual(state["earlier_plans"], [f"why {n}" for n in range(4, 9)])
 
     def test_the_orchestrator_names_the_batch(self):
         self.plan_file.write_text(json.dumps(self.PLAN))

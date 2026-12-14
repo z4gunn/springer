@@ -25,6 +25,13 @@ TIERS = ("haiku", "sonnet", "opus")
 LEVELS = ("L0", "L1", "L2", "L3")
 BACKOFF_SECONDS = 120
 
+# What the planner's run state keeps of finished work, see OrchestratorPlanner.state.
+FINISHED = ("done", "cancelled")
+RECENT_UNITS = 10
+RECENT_PLANS = 5
+BARE_ANSWERS = ("approve", "retry", "viewed", "plan again", "nothing left to hold")
+HARNESS_RECORDS = ("G-", "E-", "CYCLE-")
+
 GATING_KINDS = ("test", "check", "product")
 # Agents whose unit writes code and so proves it with a test the harness runs. QA is not
 # here: its acceptance tests are written to fail until the code exists.
@@ -132,6 +139,9 @@ Rules for the schema:
   touch paths another item's unit declares, or that depends_on another item, depends_on
   that unit's key and stacks on its branch. done is true once every item's unit is done or
   cancelled.
+- The run state gives open units in full and finished_units as one line each. A finished
+  unit's work is done: never route it again, and read its artifact or its story in
+  open_stories when you need what it produced.
 - A unit in blocked, gated, or planned behind a gate is waiting on a person, and the
   answer resumes that same unit. Never route its work again under a new key.
 - A unit whose PR is open (state gated) is not a reason to wait. Work that builds on it
@@ -240,30 +250,51 @@ class OrchestratorPlanner:
         return sorted(p.stem for p in (self.project / ".claude" / "agents").glob("spgr-agent-*.md"))
 
     def state(self):
+        """What the planner reads, bounded so it does not grow with the run. One run's
+        prompt went from 16k characters at its first plan to 735k at its 160th, nearly all
+        of it finished units, answered merge gates, and every earlier rationale, and 94 of
+        those plans routed nothing. Open work is given in full. Finished work is one line
+        a unit, its return kept for the newest few, and a finished review is left out,
+        because the unit it read carries the outcome. An answered gate stays only when the
+        answer says something: a decision, a note, or an option that is not a bare
+        approve, retry, or viewed. keys_used still names every key ever taken."""
         brief = read_json(self.run_dir / "run-brief.json") or {}
-        units = []
+        units, finished = [], []
         for spec_path in sorted((self.run_dir / "units").glob("U-*/spec.json")):
             spec = read_json(spec_path)
             state = read_json(spec_path.parent / "state.json") or {}
             last = (state.get("sessions") or [None])[-1]
             ret = spec_path.parent / "sessions" / last / "return.txt" if last else None
-            units.append({"unit_id": spec["unit_id"], "agent": spec["agent"], "state": state.get("state"),
-                          "expected_outcome": spec["expected_outcome"], "pr": state.get("pr"),
-                          "return": _summary(ret.read_text()) if ret and ret.exists() else None})
+            unit = {"unit_id": spec["unit_id"], "agent": spec["agent"], "state": state.get("state"),
+                    "expected_outcome": spec["expected_outcome"], "pr": state.get("pr"),
+                    "return": _summary(ret.read_text()) if ret and ret.exists() else None}
+            if state.get("state") not in FINISHED:
+                units.append(unit)
+            elif not spec.get("review_of"):
+                finished.append(unit)
+        for unit in finished[:-RECENT_UNITS]:
+            unit.pop("return")
+            unit["expected_outcome"] = _summary(unit["expected_outcome"], 160)
         gates = []
         for path in sorted((self.run_dir / "artifacts").glob("G-*.json")):
             content = (read_json(path) or {}).get("content", {})
+            response = content.get("response")
+            decisions = content.get("decisions") or []
+            if response and not decisions and not response.get("free_text") and not response.get("rule_change") \
+                    and response.get("option") in BARE_ANSWERS:
+                continue
             gates.append({"type": content.get("checkpoint_type"), "prompt": content.get("decision_prompt"),
-                          "response": content.get("response"), "holds": content.get("holds"),
-                          "decisions": [{"prompt": d.get("prompt"), "response": d.get("response")}
-                                        for d in content.get("decisions") or []],
+                          "response": response, "holds": content.get("holds"),
+                          "decisions": [{"prompt": d.get("prompt"), "response": d.get("response")} for d in decisions],
                           **({"answer_rule": "Each decision's response is the person's answer. The response "
                                              "option is a summary only and loses where they differ."}
-                             if any(d.get("response") for d in content.get("decisions") or []) else {})})
-        artifacts = sorted(p.name for p in (self.run_dir / "artifacts").glob("*.json") if not p.name.startswith("G-"))
+                             if any(d.get("response") for d in decisions) else {})})
+        artifacts = sorted(p.name for p in (self.run_dir / "artifacts").glob("*.json")
+                           if not p.name.startswith(HARNESS_RECORDS))
         return {"run_brief": brief.get("content", brief), "keys_used": read_json(self.run_dir / "unit-keys.json", {}),
-                "units": units, "gates": gates, "artifacts": artifacts, "open_stories": self._open_stories(),
-                "earlier_plans": [p.get("output", {}).get("rationale") for p in self._plans()]}
+                "units": units, "finished_units": finished, "gates": gates, "artifacts": artifacts,
+                "open_stories": self._open_stories(),
+                "earlier_plans": [p.get("output", {}).get("rationale") for p in self._plans()][-RECENT_PLANS:]}
 
     def _open_stories(self):
         """The backlog's open items, so the planner need not script a read of the file.

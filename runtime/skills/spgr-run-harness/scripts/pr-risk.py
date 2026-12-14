@@ -46,7 +46,7 @@ import sys
 from pathlib import Path
 
 HIGH_PATHS = {
-    "auth": [r"(^|/)(auth|authn|authz|session|sessions|permission|permissions|rbac|roles?|oauth|identity|login|sso)(/|\.|_|-)",
+    "auth": [r"(^|/)(auth|authn|authz|session|sessions|permission|permissions|rbac|oauth|identity|login|sso)(/|\.|_|-)",
              r"(^|/)middleware/(auth|session)"],
     "data": [r"(^|/)migrations?/", r"(^|/)schema\.prisma$", r"(^|/)drizzle/", r"(^|/)alembic/",
              r"\.sql$", r"(^|/)(models?|entities)/"],

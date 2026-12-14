@@ -610,6 +610,22 @@ class MergePolicyTest(EngineCase):
         self.assertEqual(level_for(["src/ok.ts"], "L1", "L2"), "L2")
         self.assertEqual(level_for(["pnpm-lock.yaml"], "L1"), "L2")
 
+    def test_a_project_s_own_rules_exempt_and_add_paths(self):
+        """A product whose domain has roles gated 23 ordinary merges on the word, and a
+        rule change a person gave on a gate never reached the engine's scoring."""
+        self.assertEqual(level_for(["packages/web/src/features/roles/RoleList.tsx"], "L1"), "L1")
+        self.assertEqual(level_for(["web/login/LoginForm.tsx"], "L1"), "L2")
+        self.assertEqual(level_for(["web/login/LoginForm.tsx"], "L1", rules={"low": ["^web/login/"]}), "L1")
+        self.assertEqual(level_for(["src/scorer/prompt.ts"], "L1", rules={"high": {"scoring": ["(^|/)scorer/"]}}), "L2")
+        self.assertEqual(level_for(["src/roles/grant.ts"], "L0", rules={"high": {"auth": ["(^|/)roles?/"]}}), "L2")
+
+    def test_a_rule_in_the_project_s_file_lets_the_next_pull_request_merge_alone(self):
+        (self.project / "runs").mkdir(exist_ok=True)
+        (self.project / "runs" / "_risk.json").write_text(json.dumps({"low": ["^packages/auth/"]}))
+        engine = self.engine([batch(unit("a", agent="risky"))])
+        self.tick_until(engine, lambda: self.states(engine).get("U-0001") == "done")
+        self.assertEqual(self.host.merged, [3])
+
     def test_a_plan_l2_stands_only_with_a_gate_list_reason(self):
         self.assertEqual(level_for(["src/ok.ts"], "L2"), "L1")
         self.assertEqual(level_for(["src/ok.ts"], "L2", reason="because"), "L1")

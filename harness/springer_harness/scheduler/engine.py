@@ -15,6 +15,7 @@ from pathlib import Path
 from ..check import review
 from ..check.gating import GatingRuns
 from ..check.mechanical import cannot_run, fails_at, hold_for_person, mechanical_check, needs_gating
+from .. import risk_rules
 from ..check.risk import LEVELS, baseline_for, triggers
 from ..check.verdict import ADDENDA, BLOCK, POLICY, REDISPATCH, RETRY, read_result, risk_for
 from ..common import agent_has_shell, artifact_header, iso, next_id, parse_iso, read_json, write_json
@@ -409,10 +410,11 @@ class RunEngine:
             # touched: a fix retry that annotated lint lines scored a migration PR L1.
             result = dataclasses.replace(result, touched_paths=tuple(sorted({*result.touched_paths, *changed})))
         reason = spec.get("risk_reason")
-        level = risk_for(result, spec["risk_baseline"], reason)
+        rules = self._risk_rules()
+        level = risk_for(result, spec["risk_baseline"], reason, rules)
         planned = [f"plan:{reason}"] if baseline_for(spec["risk_baseline"], reason) == "L2" else []
         write_json(self.units.unit_dir(unit_id) / "risk.json",
-                   {"level": level, "triggers": triggers(result.touched_paths) + planned,
+                   {"level": level, "triggers": triggers(result.touched_paths, rules) + planned,
                     "findings": list(result.findings)})
         if self._lands_nothing(unit_id, result):
             # Nothing of its own to land. Its findings are in the run store, and a stacked
@@ -769,6 +771,11 @@ class RunEngine:
 
     # --- step 6: resolve gates ---
 
+    def _risk_rules(self):
+        """The project's own path rules, which a gate answer's rule change writes. Read
+        each time, so a ruling takes effect on the next pull request scored."""
+        return read_json(Path(self.project_path) / risk_rules.FILE) or {}
+
     def _level(self, unit_id):
         """The level Check recorded, raised when the PR's branch now changes a path the
         risk rules flag. A PR scored before Check read the branch diff, or whose branch
@@ -777,7 +784,8 @@ class RunEngine:
         pr = self.units.state(unit_id).get("pr") or {}
         if not pr.get("branch") or self._spec(unit_id).get("review_of"):
             return recorded
-        if not triggers(self.worktrees.changed_paths(unit_id, pr.get("base") or self._base_for(unit_id))):
+        if not triggers(self.worktrees.changed_paths(unit_id, pr.get("base") or self._base_for(unit_id)),
+                        self._risk_rules()):
             return recorded
         return max(recorded, "L2", key=LEVELS.index)
 
