@@ -18,6 +18,7 @@ from pathlib import Path
 from ..check.risk import PLAN_REASONS
 from ..common import read_json, write_json
 from ..providers.claude_code import run_once
+from ..state.backlog import BacklogStore
 from .engine import REQUESTABLE_GATE_TYPES
 from .plan import GateDraft, PlanBatch, UnitDraft
 
@@ -249,6 +250,9 @@ class OrchestratorPlanner:
                 return None
             if time.time() - self._error_at < BACKOFF_SECONDS or self.finished():
                 return None
+            # The backlog artifact can have landed since the last sync, and state() only
+            # reads the file, because the plan thread calls it too.
+            BacklogStore(self.project).sync()
             # An empty answer stands until something changes (e.g. a gate is answered).
             if self._asked_for == self._fingerprint():
                 return None

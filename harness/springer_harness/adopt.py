@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from .common import iso, read_json, write_json
+from .state.artifacts import of_type
 from .state.brief import BriefStore, derive
 
 SOURCE = Path(__file__).resolve().parents[2]
@@ -56,11 +57,7 @@ def run_briefs(target):
 
 def artifacts(target, artifact_type):
     """Every artifact of a type across runs, oldest first."""
-    found = []
-    for path in (target / "runs").glob("*/artifacts/*.json"):
-        doc = read_json(path)
-        if isinstance(doc, dict) and doc.get("artifact_type") == artifact_type:
-            found.append((path, doc))
+    found = of_type(target / "runs", artifact_type)
     return sorted(found, key=lambda item: (_stamp(item[1]), item[0].stat().st_mtime))
 
 

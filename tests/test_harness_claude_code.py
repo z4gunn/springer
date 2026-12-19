@@ -733,6 +733,16 @@ class OrchestratorTest(FakeBinCase):
         self.assertEqual([(s["story_id"], s["feature_id"], s["mvp"]) for s in stories],
                          [("STORY-2026-078", "FEAT-19", True), ("DEFERRED-1", "F-DEFERRED", False)])
 
+    def test_the_planner_is_asked_with_a_backlog_that_just_landed(self):
+        artifacts = self.project / "runs/acme-1/artifacts"
+        artifacts.mkdir(parents=True, exist_ok=True)
+        (artifacts / "BACKLOG-0001.json").write_text(json.dumps({
+            "artifact_type": "prioritized-backlog",
+            "content": {"backlog": [{"story_id": "STORY-2026-002", "title": "Held export"}]}}))
+        self.plan_file.write_text(json.dumps(self.PLAN))
+        self.ask()
+        self.assertIn("Held export", json.loads((self.project / "runs/acme-1/plan/plan-001.json").read_text())["prompt"])
+
     def test_a_batch_naming_an_unknown_agent_is_refused_and_logged(self):
         self.plan_file.write_text(json.dumps({**self.PLAN, "units": [{**self.PLAN["units"][0], "agent": "nobody"}]}))
         self.assertIsNone(self.ask())

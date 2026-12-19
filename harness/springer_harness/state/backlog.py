@@ -14,6 +14,8 @@ from pathlib import Path
 
 from ..common import read_json, write_json
 from ..errors import IllegalTransition, NotFound
+from .artifacts import of_type
+from .units import UnitStore
 
 FILE = "_backlog.json"
 BUG_EPIC = "E-BUGS"
@@ -60,10 +62,8 @@ class BacklogStore:
         """Every prioritized-backlog artifact in the project that is not a reference
         inventory, oldest first, as (run_id, file name, digest, document)."""
         found = []
-        for path in self.root.glob("*/artifacts/prioritized-backlog*.json"):
-            doc = read_json(path)
-            if not isinstance(doc, dict) or doc.get("artifact_type") != "prioritized-backlog" \
-                    or not isinstance(doc.get("content"), dict) or _inventory(path, doc):
+        for path, doc in of_type(self.root, "prioritized-backlog"):
+            if not isinstance(doc.get("content"), dict) or _inventory(path, doc):
                 continue
             found.append((path.stat().st_mtime_ns, path.parents[1].name, path.name, path))
         return [(run_id, name, hashlib.sha256(path.read_bytes()).hexdigest(), read_json(path))
@@ -71,7 +71,9 @@ class BacklogStore:
 
     def sync(self):
         """The backlog, with every artifact not yet absorbed merged in. The first build of
-        the file also carries over the boards older runs kept for themselves."""
+        the file also carries over the boards older runs kept for themselves. A story new
+        to the board that merged units already built arrives closed, because a run can be
+        well into its stories before its backlog is first read."""
         backlog = self.load()
         absorbed = {s["digest"] for s in (backlog or {}).get("sources") or ()}
         new = [s for s in self.sources() if s[2] not in absorbed]
@@ -79,11 +81,14 @@ class BacklogStore:
             return backlog
         first = backlog is None
         backlog = backlog or _empty()
-        history = self._history_runs()
+        history, runs = self._history_runs(), self._unit_stores()
         for run_id, name, digest, doc in new:
             source = {"run_id": run_id, "artifact": name, "digest": digest}
+            before = {s["story_id"] for f in self.features(backlog) for s in f["stories"]}
             try:
                 merge(backlog, from_artifact(doc["content"]), run_id, history)
+                # Before the next artifact merges, which defers an open story it leaves out.
+                self._close_built(backlog, before, runs)
             except Exception as exc:  # noqa: BLE001, one unreadable artifact must not take the board down
                 source["skipped"] = f"{type(exc).__name__}: {exc}"[:200]
             backlog["sources"].append(source)
@@ -92,6 +97,29 @@ class BacklogStore:
                 carry(old, backlog)
         self.save(backlog)
         return backlog
+
+    def _unit_stores(self):
+        """Each run's units, read only: no ledger and no clock."""
+        return [(p.parent.name, UnitStore(p.parent, None, None)) for p in sorted(self.root.glob("*/units"))]
+
+    def _close_built(self, backlog, before, runs):
+        """Close each story not in before whose units, in every run, are finished and
+        merged at least one pull request. Any other story stays open."""
+        built = {}
+        for run_id, units in runs:
+            for story_id, unit_ids in story_units(units).items():
+                built.setdefault(story_id, []).extend((run_id, unit_id, units.state(unit_id)) for unit_id in unit_ids)
+        for feature in self.features(backlog):
+            for story in feature["stories"]:
+                found = built.get(story["story_id"], [])
+                merged = sorted((u for u in found if _merged(u[2])), key=lambda u: u[2].get("entered_at") or "")
+                if story["story_id"] in before or story.get("closed") or not merged \
+                        or any(COLUMNS[state["state"]] != "done" for _, _, state in found):
+                    continue
+                run_id, _, last = merged[-1]
+                story["closed"] = {"source": "unit", "at": last.get("entered_at"), "run_id": run_id,
+                                   "unit_ids": sorted(u for r, u, _ in found if r == run_id),
+                                   "pr": last["pr"]["number"]}
 
     def _history_runs(self):
         """Runs from before the daemon, an adopted instance's history: a run folder whose
@@ -269,7 +297,9 @@ class BacklogStore:
     def view(self, units, as_of, run_id=None, now=None):
         """The project backlog seen from one run: each story's units in that run, its
         column, and in_run for the items the run builds. A story whose units in the run
-        are all done is closed by them, once, stamped now (as_of when no time is given)."""
+        are all done is closed by them, once, stamped now (as_of when no time is given).
+        A unit that only mentions the story in its outcome (a plan, a consult) built it
+        only if it merged a pull request."""
         backlog = self.sync()
         if backlog is None:
             return {"as_of": as_of, "state": "not_generated", "epics": [], "unknowns": [], "run_id": run_id}
@@ -279,10 +309,14 @@ class BacklogStore:
             for story in feature["stories"]:
                 # Units the Plan step named or whose outcome names the story, plus any a
                 # person pinned on the board, as long as this run still knows them.
-                mine = sorted((set(story.get("unit_ids") or ()) & known) | links.get(story["story_id"], set()))
+                pinned = set(story.get("unit_ids") or ()) & known
+                mine = sorted(pinned | links.get(story["story_id"], set()))
                 story["unit_ids"] = mine
                 story["in_run"] = bool(mine) or story.get("run_id") == run_id
                 self._annotate(story, units)
+                if mine and story["column"] == "done" and not story.get("closed") \
+                        and not any(_built(units, u, story["story_id"], pinned) for u in mine):
+                    story["column"] = "ready"
                 if mine and story["column"] == "done" and not story.get("closed"):
                     numbers = [(units.state(u).get("pr") or {}).get("number") for u in mine]
                     closed_now[story["story_id"]] = {"source": "unit", "at": now or as_of, "run_id": run_id, "unit_ids": mine,
@@ -319,6 +353,16 @@ class BacklogStore:
             else:
                 story["column"] = "done" if columns else "ready"
         story["risk"] = max(risks) if risks else story.get("risk")
+
+
+def _merged(state):
+    return state["state"] == "done" and (state.get("pr") or {}).get("number") is not None
+
+
+def _built(units, unit_id, story_id, pinned):
+    state = units.state(unit_id)
+    named = unit_id in pinned or story_id in (units.spec(unit_id).get("story_ids") or ())
+    return _merged(state) or (named and state["state"] == "done")
 
 
 def _empty():
@@ -358,7 +402,8 @@ def _inventory(path, doc):
     inventory. It is the source the backlog is transcribed from, not the backlog."""
     content = doc["content"]
     tags = [*(doc.get("tags") or ()), *(content.get("tags") or ())]
-    return "inventory" in path.name or "inventory" in tags or content.get("status") == "inventory"
+    return "inventory" in path.name or "inventory" in str(doc.get("artifact_id")) \
+        or "inventory" in tags or content.get("status") == "inventory"
 
 
 def from_artifact(content):

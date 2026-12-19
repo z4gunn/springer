@@ -107,6 +107,62 @@ class BacklogFromArtifactTest(unittest.TestCase):
         self.write("prioritized-backlog-inventory.json", artifact([item(7)]), tick=2)
         self.assertEqual(self.stories(self.store.view(Units(), "0")), [("F-STORIES", "STORY-2026-001")])
 
+    def test_an_artifact_is_found_by_its_type_whatever_its_file_name(self):
+        """A PM named its backlog BACKLOG-0001.json, as every other artifact in the run is
+        named by id, and the board stayed empty for the whole run."""
+        self.write("STORY-2026-001.json", {"artifact_type": "user-story", "content": {"story_id": "STORY-2026-001"}})
+        self.write("BACKLOG-0002.json", {**artifact([item(7)]), "tags": ["inventory"]})
+        self.assertIsNone(self.store.sync())
+        self.write("BACKLOG-0001.json", artifact([item(1)]), tick=1)
+        self.assertEqual(self.stories(self.store.sync()), [("F-STORIES", "STORY-2026-001")])
+        self.write("BACKLOG-0001.json", artifact([item(1), item(2)]), tick=2)
+        self.assertEqual(self.stories(self.store.sync()),
+                         [("F-STORIES", "STORY-2026-001"), ("F-STORIES", "STORY-2026-002")])
+
+    def unit(self, unit_id, state, run="acme-1", pr=None, **spec):
+        folder = self.project / "runs" / run / "units" / unit_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "spec.json").write_text(json.dumps({"unit_id": unit_id, **spec}))
+        (folder / "state.json").write_text(json.dumps({
+            "unit_id": unit_id, "state": state, "entered_at": "2026-12-18T10:00:00Z",
+            "pr": {"number": pr} if pr else None}))
+
+    def test_a_first_sync_closes_the_stories_merged_units_already_built(self):
+        """The run was 20 merged stories in before its backlog was first read, and every
+        one of them would have been offered to the planner again."""
+        self.unit("U-0001", "done", pr=7, story_ids=["STORY-2026-001"])
+        self.unit("U-0002", "done", pr=8, story_ids=["STORY-2026-002"])
+        self.unit("U-0003", "running", story_ids=["STORY-2026-002"])
+        self.unit("U-0004", "done", expected_outcome="A backlog that ends at STORY-2026-003")
+        self.unit("U-0005", "cancelled", story_ids=["STORY-2026-004"])
+        self.unit("U-0001", "done", run="acme-0", pr=3, story_ids=["STORY-2026-005"])
+        self.write("BACKLOG-0001.json", artifact([item(n) for n in range(1, 6)]), tick=1)
+        self.write("BACKLOG-0002.json", artifact([item(n) for n in range(2, 6)]), tick=2)
+        self.store.sync()
+        saved = {s["story_id"]: s for f in self.store.features(self.store.load()) for s in f["stories"]}
+        self.assertEqual({k: s["closed"]["pr"] for k, s in saved.items() if s.get("closed")},
+                         {"STORY-2026-001": 7, "STORY-2026-005": 3})
+        self.assertEqual(saved["STORY-2026-001"]["closed"],
+                         {"source": "unit", "at": "2026-12-18T10:00:00Z", "run_id": "acme-1",
+                          "unit_ids": ["U-0001"], "pr": 7})
+        self.assertNotIn("note", saved["STORY-2026-001"], "built, so the later backlog does not defer it")
+
+    def test_a_story_a_person_reopened_stays_open_when_the_backlog_is_revised(self):
+        self.unit("U-0001", "done", pr=7, story_ids=["STORY-2026-001"])
+        self.write("BACKLOG-0001.json", artifact([item(1)]), tick=1)
+        self.store.reopen_story("STORY-2026-001")
+        self.write("BACKLOG-0001.json", artifact([item(1), item(2)]), tick=2)
+        self.store.sync()
+        self.assertNotIn("closed", self.store.story(self.store.load(), "STORY-2026-001"))
+
+    def test_a_unit_that_only_mentions_a_story_does_not_close_it(self):
+        self.write("BACKLOG-0001.json", artifact([item(1), item(2)]))
+        units = Units({"U-0001": {"expected_outcome": "A threat model for STORY-2026-001"},
+                       "U-0002": {"expected_outcome": "A PR for STORY-2026-002"}},
+                      {"U-0001": "done", "U-0002": "done"}, {"U-0002": 4})
+        stories = self.store.view(units, "0", run_id="acme-1")["epics"][0]["features"][0]["stories"]
+        self.assertEqual([(s["column"], bool(s.get("closed"))) for s in stories], [("ready", False), ("done", True)])
+
     def test_a_revision_merges_and_keeps_what_the_person_changed(self):
         self.write("prioritized-backlog-x.json", artifact(
             [item(1, feature_id="FEAT-1"), item(2, feature_id="FEAT-1")],
