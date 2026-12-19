@@ -18,7 +18,7 @@ L2_PATHS = {
     "secrets": r"(^|/)\.env[^/]*$|(^|/)secrets?/",
     "uploads": r"(^|/)uploads?(/|\.|_|-)",
     "dependency": r"(^|/)(package\.json|pnpm-lock\.yaml|requirements[^/]*\.txt|pyproject\.toml)$",
-    "conventions": r"(^|/)\.github/workflows/|(^|/)packages/(config|conventions)/|(^|/)Dockerfile[^/]*$",
+    "conventions": r"(^|/)\.github/workflows/|(^|/)bitbucket-pipelines\.ya?ml$|(^|/)packages/(config|conventions)/|(^|/)Dockerfile[^/]*$",
 }
 _COMPILED = {name: re.compile(pattern) for name, pattern in L2_PATHS.items()}
 

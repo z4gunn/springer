@@ -371,7 +371,8 @@ class FactsDialog(Dialog):
 
 
 CI_SIGNALS = ("receipts", "self-hosted-actions", "both")
-SOURCE_HOSTS = (("local", "local merges"), ("github", "GitHub pull requests"))
+SOURCE_HOSTS = (("local", "local merges"), ("github", "GitHub pull requests"),
+                ("bitbucket", "Bitbucket pull requests"))
 
 
 class SettingsDialog(Dialog):
@@ -405,7 +406,7 @@ class SettingsDialog(Dialog):
     def action_save(self):
         host, ci = self.query_one("#set-host", Select).value, self.query_one("#set-ci", Select).value
         if host == "local" and ci != "receipts":
-            self.query_one("#form-error", Static).update("GitHub Actions as the CI signal needs the github source host.")
+            self.query_one("#form-error", Static).update("Hosted CI needs a github or bitbucket source host.")
             return
         self.dismiss({"source_host": host, "ci_signal": ci})
 

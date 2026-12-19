@@ -93,6 +93,25 @@ def check_github():
     return [Finding("gh login", True, f"logged in as {account}")]
 
 
+def check_bitbucket(home, projects):
+    """Only a machine with Bitbucket set up, or a project that uses it, gets a line."""
+    from .bitbucket_setup import load_settings, verify
+    from .providers.bitbucket import SECRET_SCOPE, TOKEN
+    from .providers.secrets import KeyringSecrets
+    used = any((p.get("settings") or {}).get("source_host") == "bitbucket" for p in projects.values())
+    settings = load_settings(home)
+    if settings is None and not used:
+        return []
+    try:
+        token = KeyringSecrets().get(SECRET_SCOPE, TOKEN)
+    except Exception:  # noqa: BLE001, a locked or missing keychain is the finding
+        token = None
+    problem = "not set up, or its token is missing from the keychain" if settings is None or not token \
+        else verify(settings["workspace"], token)
+    return [Finding("bitbucket", not problem, problem or f"the token reads {settings['workspace']}", required=used,
+                    fix="Run: springer bitbucket setup")]
+
+
 def check_basics():
     found = [Finding("python", sys.version_info >= (3, 12), sys.version.split()[0], fix="Use Python 3.12 or later.")]
     git = shutil.which("git")
@@ -179,7 +198,7 @@ def doctor(home):
     if config is None:
         print("  warn  config         not onboarded, so runs use the mock provider. Run: springer onboard")
     projects = Home(home).projects()
-    found = checks(config) + check_notifications(home) + check_clones(home, projects)
+    found = checks(config) + check_notifications(home) + check_bitbucket(home, projects) + check_clones(home, projects)
     print(report(found))
     fixed = repair(home, projects)
     for line in fixed:
@@ -194,7 +213,7 @@ def check_clones(home, projects):
     at the next run start, once the project has an origin to clone from."""
     found = []
     for slug, project in projects.items():
-        if (project.get("settings") or {}).get("source_host") != "github":
+        if (project.get("settings") or {}).get("source_host") not in ("github", "bitbucket"):
             continue
         clone = project.get("clone")
         if clone and (Path(clone) / ".git").exists():
@@ -224,6 +243,7 @@ def onboard(home, assume_yes=False):
     print("\n2. Source host: GitHub through the gh CLI.")
     found += check_github()
     print(report(found[-1:]))
+    print("   For Bitbucket Cloud instead, run springer bitbucket setup after this.")
     private = _ask("   New project repositories are private (yes/no)", "yes" if config["private_repos"] else "no",
                    assume_yes)
     config["private_repos"] = private.lower().startswith("y")

@@ -52,11 +52,12 @@ def status_of(project):
 
 
 def host_of(settings):
-    """local, github, or github with the Actions signal it waits on."""
+    """local, or the hosted source host with the CI signal it waits on."""
     host, ci = settings.get("source_host", "local"), settings.get("ci_signal", "receipts")
-    if host != "github" or ci == "receipts":
+    if host == "local" or ci == "receipts":
         return host
-    return "github+actions" if ci == "self-hosted-actions" else "github+both"
+    hosted = "actions" if host == "github" else "pipelines"
+    return f"{host}+{hosted}" if ci == "self-hosted-actions" else f"{host}+both"
 
 
 def _clip(text, width):

@@ -200,7 +200,7 @@ Springer has two parts. The runtime is the agents, skills, references, and schem
 - macOS or Linux. Springer is developed on macOS, and the background service (`springer service`) is macOS only.
 - Python 3.12 or newer, and git.
 - Claude Code, installed and logged in. Sessions run on your Claude subscription, so no API key is needed.
-- The GitHub CLI (`gh`), logged in, for any project that lands work through GitHub pull requests.
+- The GitHub CLI (`gh`), logged in, for any project that lands work through GitHub pull requests, or a Bitbucket Cloud API token for one on Bitbucket.
 
 ### Install
 
@@ -244,7 +244,7 @@ The planner routes the next batch of work and each unit runs as its own Claude C
 
 The backlog is an epic, feature, then story, task, or bug hierarchy, and a whole feature is finished, product check included, before the next one starts.
 
-Everything a run does is recorded under `runs/<run-id>/` in the project: `events.jsonl` is the append-only ledger, `units/` holds each unit's spec, state, and session usage, `plan/` holds the planner's batches, and `artifacts/` holds the typed artifacts and the gate records. A project hosted on GitHub is worked on in the daemon's own clone under `~/.springer/clones/`, so a run never disturbs your working copy.
+Everything a run does is recorded under `runs/<run-id>/` in the project: `events.jsonl` is the append-only ledger, `units/` holds each unit's spec, state, and session usage, `plan/` holds the planner's batches, and `artifacts/` holds the typed artifacts and the gate records. A project hosted on GitHub or Bitbucket is worked on in the daemon's own clone under `~/.springer/clones/`, so a run never disturbs your working copy.
 
 ### Gates, and how many you see
 
@@ -284,9 +284,22 @@ Slack setup takes about five minutes, once. It prints an app manifest to paste i
 | Machine settings | `~/.springer/config.json`, written by `springer onboard` | Claude Code binary, sessions in parallel (default 2), whether new repositories are private |
 | State directory | `SPRINGER_HOME` or `--home` | Defaults to `~/.springer` |
 | Project facts | Brief pane, `f` | Surfaces, autonomy level, daily cost cap, pinned decisions |
-| Source host and CI signal | Projects pane, `e` | Local merges or GitHub pull requests. Receipts, self-hosted Actions, or both |
+| Source host and CI signal | Projects pane, `e` | Local merges, GitHub pull requests, or Bitbucket pull requests. Receipts, the host's CI (`self-hosted-actions`), or both |
+| Bitbucket Cloud | `springer bitbucket setup` | See below |
 | Risk rules | `runs/_risk.json` in the project | See above |
 | Project secrets | `springer secret <project> <NAME>` | Typed at a hidden prompt, stored in the OS keychain, and handed to the product check as an environment variable |
+
+#### Bitbucket Cloud
+
+```bash
+springer bitbucket setup    # workspace, optional project key, ssh or https, and the token
+springer bitbucket test     # confirm the token still reads the workspace
+springer bitbucket off      # remove the settings and the token
+```
+
+Setup prints the token scopes to grant, checks the token against the workspace, and stores it in the OS keychain. The workspace settings go to `~/.springer/bitbucket.json`. Then press `e` on the project in the Projects pane and choose Bitbucket pull requests. The harness pushes each unit's branch with your own git credentials, opens the pull request, waits for the build statuses on it (Bitbucket Pipelines, or any CI that reports to Bitbucket), and squash-merges it. A session never sees the token. A project with no origin gets a repository in the workspace when its first build run starts.
+
+Bitbucket Data Center is not supported. `hosted_ci_lanes` holds back the merge on Bitbucket as it does on GitHub, but Bitbucket has no pull request labels, so it does not stop a pipeline from running on the other lanes.
 
 ### Pick a run profile
 

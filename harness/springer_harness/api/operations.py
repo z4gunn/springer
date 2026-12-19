@@ -32,7 +32,7 @@ class Args(BaseModel):
 
 class ProjectConfigure(Args):
     ci_signal: Literal["receipts", "self-hosted-actions", "both"] | None = None
-    source_host: Literal["local", "github"] | None = None
+    source_host: Literal["local", "github", "bitbucket"] | None = None
     # The lanes whose PRs wait on the host's CI. The others prove a change with the
     # project's checks on this machine, which spends no hosted CI minutes.
     hosted_ci_lanes: list[Literal["build", "polish"]] | None = None
@@ -262,22 +262,27 @@ def project_create(c):
 
 
 def project_configure(c):
-    """GitHub Actions can only report on a GitHub pull request, so a hosted CI signal
-    needs the github source host. The host does not change under a run in progress,
+    """Hosted CI (GitHub Actions, Bitbucket Pipelines) reports on a pull request, so its
+    signal needs a hosted source host. The host does not change under a run in progress,
     whose open changes belong to the host they were opened on."""
     changes = {k: v for k, v in (("ci_signal", c.args.ci_signal), ("source_host", c.args.source_host)) if v}
     if c.args.hosted_ci_lanes is not None:
         changes["hosted_ci_lanes"] = sorted(set(c.args.hosted_ci_lanes))
-    from ..daemon import settings_from
+    from ..daemon import HOSTED, settings_from
     merged = settings_from({**(c.daemon.home.project(c.project).get("settings") or {}), **changes})
-    if merged["ci_signal"] in ("self-hosted-actions", "both") and merged["source_host"] != "github":
-        raise InvalidArgs("GitHub Actions as the CI signal needs the github source host")
+    if merged["ci_signal"] in ("self-hosted-actions", "both") and merged["source_host"] not in HOSTED:
+        raise InvalidArgs("hosted CI as the signal needs the github or bitbucket source host")
     if "source_host" in changes and changes["source_host"] != c.daemon.settings(c.project)["source_host"] \
             and c.daemon.active_run(c.project):
         raise IllegalTransition(f"{c.project} has a run in progress, so its source host cannot change")
     # The daemon works from its own clone of a hosted project, and the working state
     # moves with it, so the clone is made or left before the setting says so.
-    if changes.get("source_host") == "github":
+    if changes.get("source_host") in HOSTED:
+        host = c.daemon.host_named(changes["source_host"])
+        problem = host.ready(c.daemon.checkout_path(c.project)) if hasattr(host, "ready") else None
+        if problem:
+            raise InvalidArgs(problem)
+        c.daemon.follow_origin(c.project)
         c.daemon.ensure_clone(c.project)
     elif changes.get("source_host") == "local":
         c.daemon.drop_clone(c.project)
@@ -569,7 +574,7 @@ CATALOG = {op.type: op for op in [
     Operation("project.create", ProjectCreate, project_create, "Scaffolds or adopts the repository and registers it.",
               scope="none", confirm=True, confirm_rule="yes"),
     Operation("project.configure", ProjectConfigure, project_configure,
-              "Sets the project's source host (local merges, or GitHub pull requests) and its CI signal, "
+              "Sets the project's source host (local merges, or GitHub or Bitbucket pull requests) and its CI signal, "
               "the check a change must pass before the harness merges it.",
               confirm=True, confirm_rule="yes"),
     Operation("project.archive", NoArgs, project_archive, "Hides the project and refuses a new run. Deletes nothing.",

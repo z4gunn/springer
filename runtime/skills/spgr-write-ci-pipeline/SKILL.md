@@ -19,13 +19,13 @@ Write the CI pipeline configuration that gives every push the same automated qua
 | `coverage-floor` | The minimum coverage percentage below which the unit-test stage fails. Supplied by the QA Agent. |
 | `lint-config` | Linter and formatter tools and their config file locations. |
 | `security-scan-requirements` | SAST tool (Semgrep), dependency scanner (Snyk or Dependabot), and the finding severity that gates. Supplied by the Security Agent. |
-| `ci-platform` | GitHub Actions, CircleCI, Buildkite, or equivalent. |
+| `ci-platform` | GitHub Actions, Bitbucket Pipelines, CircleCI, Buildkite, or equivalent. |
 
 ## Outputs
 
 | Artifact | Description |
 |----------|-------------|
-| CI pipeline config file(s) | Written with spgr-write-file to the platform's config path (for example `.github/workflows/`). Source output, not an envelope artifact. |
+| CI pipeline config file(s) | Written with spgr-write-file to the platform's config path (for example `.github/workflows/`, or `bitbucket-pipelines.yml` with the gating steps under `pull-requests`). Source output, not an envelope artifact. |
 | Runtime version pin | A `.tool-versions` or `.nvmrc` file pinning runtime versions to production parity, if not already present. |
 
 ## Procedure

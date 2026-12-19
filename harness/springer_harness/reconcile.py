@@ -237,7 +237,7 @@ class Reconciler:
     def _checks(self, project, paths):
         """The project's product checks for the paths, once per change. A path under the
         run store, the docs, or the runtime is not the product."""
-        watched = [p for p in paths if not p.startswith(("runs/", "docs/", ".claude/", ".github/"))]
+        watched = [p for p in paths if not p.startswith(("runs/", "docs/", ".claude/", ".github/", "bitbucket-pipelines.yml"))]
         if not watched:
             return {"ran": False, "reason": "no product-facing path"}
         run_dir = project / CHECK_DIR

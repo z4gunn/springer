@@ -1418,6 +1418,29 @@ class HostedCloneTest(ApiCase):
         self.assertEqual(self.git("log", "--oneline").count("\n"), 1, "the person's main did not move")
         self.assertEqual(self.get("/v1/projects")[0]["clone"], str(clone))
 
+    def refused(self, args):
+        first = self.op("project.configure", args)
+        response = self.client.post("/v1/operations", json={
+            "op_id": op_id(), "type": "project.configure", "project": "acme", "run_id": None, "args": args,
+            "confirm_token": first.get("confirm_token")})
+        self.error(response, 400, "invalid_args")
+
+    def test_a_project_moves_to_bitbucket_only_when_the_host_is_ready(self):
+        self.refused({"source_host": "bitbucket"})
+        _, clone = self.hosted()
+        moved = self.root / "moved.git"
+        self.git("clone", "-q", "--bare", str(self.root / "origin.git"), str(moved))
+        self.git("remote", "set-url", "origin", str(moved))
+        host = MockSourceHost()
+        host.ready = lambda checkout: "Bitbucket is not set up"
+        self.daemon.bitbucket = host
+        self.refused({"source_host": "bitbucket"})
+        host.ready = lambda checkout: None
+        out = self.confirmed("project.configure", {"source_host": "bitbucket"})
+        self.assertEqual(out["result"]["settings"]["source_host"], "bitbucket")
+        self.assertIs(self.daemon.host_for("acme"), host)
+        self.assertEqual(self.git("remote", "get-url", "origin", cwd=clone).strip(), str(moved), "the clone follows origin")
+
     def test_a_newer_brief_on_origin_wins_over_an_older_one_in_the_checkout(self):
         origin, clone = self.hosted()
         other = self.root / "other"

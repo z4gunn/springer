@@ -41,11 +41,13 @@ class Clock:
 
 def git_project(path):
     path.mkdir(parents=True)
-    env = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    # A CI runner has no global git identity, and the code under test commits as the person.
+    for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+        subprocess.run(["git", "-C", str(path), "config", key, value], check=True)
     (path / "README.md").write_text("project\n")
     subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(path), *env, "commit", "-q", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-q", "-m", "init"], check=True)
     return path
 
 

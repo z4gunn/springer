@@ -79,6 +79,9 @@ PREAMBLE = Path(".claude/skills/spgr-run-harness/assets/dispatch-preamble.md")
 PR_STEPS = {
     "github": "When the outcome is a pull request, push this branch and open the PR against {base} with "
               "spgr-create-pr, then put its number in result.json.",
+    "bitbucket": "When the outcome is a pull request, leave your commits on this branch. Do not push and do not "
+                 "open a PR: the harness pushes the branch and opens the pull request against {base}. Set the "
+                 "outcome to pr and put the branch and base in result.json with no number.",
     "local": "When the outcome is a pull request, leave your commits on this branch. Do not push and do not "
              "open a PR: the harness opens a local change against {base}, reviews it, and merges it. Put the "
              "branch and base in result.json with no number.",

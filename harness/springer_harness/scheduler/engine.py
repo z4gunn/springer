@@ -120,6 +120,7 @@ def _git_out(cwd, *args):
 # A CI failure that is the runner's, not the change's, gets a rerun before a session.
 INFRA_FAILURE = re.compile(r"heap out of memory|Reached heap limit|exit code 13[47]\b|runner has received a shutdown"
                            r"|lost communication with the server|No space left on device|ETIMEDOUT|ECONNRESET"
+                           r"|exceeded memory limit"
                            r"|the job failed with every step green|a tool install step failed before anything was checked",
                            re.I)
 CI_RERUN_GRACE = 180
@@ -1134,7 +1135,8 @@ class RunEngine:
         elif self.now() - record["reopened"] < NO_CI_GRACE:
             return
         minutes = int((self.now() - record["since"]) // 60)
-        tried = ", and closing and reopening it started none" if record.get("reopened") else ""
+        tried = f", and {getattr(self.source_host, 'retrigger', 'closing and reopening it')} started none" \
+            if record.get("reopened") else ""
         path.unlink(missing_ok=True)  # a retry after the person's answer waits and reopens afresh
         self._retire_merge_gates(unit_id)
         self._block(unit_id, state, f"PR {number} has had no CI run for {minutes} minutes{tried}. "

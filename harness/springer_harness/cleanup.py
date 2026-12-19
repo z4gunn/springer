@@ -2,7 +2,7 @@
 
 Archive hides a finished run from the runs list and deletes nothing. Prune removes an
 archived run's folder: the files git tracks leave in one change (a pull request on a
-GitHub project, a commit on a local one), except a file another part of the repository
+hosted project, a commit on a local one), except a file another part of the repository
 cites by path, and the working state git ignores moves to the daemon's home, so nothing
 is lost that cannot be put back.
 """
@@ -92,7 +92,7 @@ def commit_removal(path, remove, message):
 
 
 def branch_removal(path, remove, branch, message, scratch):
-    """A GitHub project: the removal is a branch cut from origin's default branch in a
+    """A hosted project: the removal is a branch cut from origin's default branch in a
     scratch worktree, pushed, so the person's checkout is never touched."""
     base = default_branch(path)
     if _git(path, "fetch", "--quiet", "origin", base).returncode:

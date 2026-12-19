@@ -246,7 +246,7 @@ class ProjectsScreenTest(TuiCase):
             await self.dialog(pilot, SettingsDialog)
             self.app.screen.query_one("#set-ci", Select).value = "both"
             await pilot.press("ctrl+s")
-            await self.see(pilot, "needs the github source host")
+            await self.see(pilot, "needs a github or bitbucket source host")
             self.app.screen.query_one("#set-host", Select).value = "github"
             await pilot.press("ctrl+s")
             await self.dialog(pilot, ConfirmDialog)

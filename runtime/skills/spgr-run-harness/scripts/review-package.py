@@ -61,7 +61,7 @@ CHECK_CONFIG = re.compile(
     r"(^|/)(tsconfig[^/]*\.json|\.eslintrc[^/]*|eslint\.config\.[^/]+|\.prettierrc[^/]*|prettier\.config\.[^/]+"
     r"|biome\.jsonc?|\.golangci\.ya?ml|ruff\.toml|\.flake8|mypy\.ini|\.pylintrc|\.pre-commit-config\.ya?ml"
     r"|(jest|vitest|playwright)\.config\.[^/]+|\.nycrc[^/]*|\.c8rc[^/]*|codecov\.ya?ml|lefthook\.ya?ml)$"
-    r"|(^|/)\.github/workflows/|(^|/)\.husky/|(^|/)\.claude/(settings\.json|hooks/)")
+    r"|(^|/)\.github/workflows/|(^|/)bitbucket-pipelines\.ya?ml$|(^|/)\.husky/|(^|/)\.claude/(settings\.json|hooks/)")
 GOLDEN = re.compile(r"(^|/)__snapshots__/|\.snap$|(^|/)golden/|(^|/)tests/fixtures/real/|(^|/)runs/_product-check\.json$")
 SKIP = re.compile(r"\b(it|test|describe)\.(skip|only|todo)\(|\bx(it|describe|test)\(|@pytest\.mark\.(skip|xfail)"
                   r"|@unittest\.skip|\bt\.Skip\(|\.only\(")

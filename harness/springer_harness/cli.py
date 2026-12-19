@@ -177,7 +177,7 @@ def store_secret(project, name, prompt=None, secrets=None):
 
 
 def build_daemon(home):
-    """Claude Code and GitHub once onboarded. Before that, the mock provider serves a
+    """Claude Code and the hosted source hosts once onboarded. Before that, the mock provider serves a
     canned run, so springer can be tried with no tokens spent."""
     from .daemon import Daemon
     from .providers.secrets import KeyringSecrets
@@ -190,19 +190,23 @@ def build_daemon(home):
 
         host = MockSourceHost()
         return Daemon(home, MockProvider(demo_script()), host, demo_planner_factory(), KeyringSecrets(),
-                      time.time, local_host=host)
+                      time.time, local_host=host, bitbucket=host)
     from .providers.claude_code import ClaudeCodeProvider
+    from .bitbucket_setup import load_settings as bitbucket_settings
+    from .providers.bitbucket import SECRET_SCOPE, TOKEN, BitbucketSourceHost
     from .providers.github import GitHubSourceHost
     from .scheduler.orchestrator import orchestrator_factory
 
-    holder = {}
+    holder, secrets = {}, KeyringSecrets()
 
     def project_path_of(slug):
         return holder["daemon"].project_path(slug)
 
     daemon = Daemon(home, ClaudeCodeProvider(config["claude"]), GitHubSourceHost(project_path_of),
-                    orchestrator_factory(project_path_of, config["claude"]), KeyringSecrets(), time.time,
-                    maximum=int(config["max_sessions"]))
+                    orchestrator_factory(project_path_of, config["claude"]), secrets, time.time,
+                    maximum=int(config["max_sessions"]),
+                    bitbucket=BitbucketSourceHost(project_path_of, lambda: bitbucket_settings(home),
+                                                  lambda: secrets.get(SECRET_SCOPE, TOKEN)))
     daemon.config = config
     holder["daemon"] = daemon
     return daemon
@@ -451,6 +455,8 @@ def main(argv=None):
     sub.add_parser("doctor", help="check the setup and repair what is safe to repair")
     notes = sub.add_parser("notifications", help="send gates to Slack and answer them from your phone")
     notes.add_argument("action", nargs="?", default="setup", choices=("setup", "test", "manifest", "off"))
+    bucket = sub.add_parser("bitbucket", help="connect a Bitbucket Cloud workspace for pull requests and Pipelines")
+    bucket.add_argument("action", nargs="?", default="setup", choices=("setup", "test", "off"))
     svc = sub.add_parser("service", help="keep the daemon running under launchd, across crashes and reboots")
     svc.add_argument("action", choices=("install", "uninstall", "status"))
     again = sub.add_parser("respawn")  # internal: the helper a drained restart leaves behind
@@ -484,6 +490,9 @@ def main(argv=None):
     if args.command == "notifications":
         from .notify.setup import notifications
         return notifications(home, args.action)
+    if args.command == "bitbucket":
+        from .bitbucket_setup import bitbucket
+        return bitbucket(home, args.action)
     if args.command == "service":
         from .service import service
         return service(home, args.action)
