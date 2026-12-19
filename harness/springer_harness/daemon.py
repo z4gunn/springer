@@ -51,20 +51,22 @@ def slugify(name):
 
 
 CI_SIGNALS = ("receipts", "self-hosted-actions", "both")
-SOURCE_HOSTS = ("local", "github")
+SOURCE_HOSTS = ("local", "github", "bitbucket")
+HOSTED = ("github", "bitbucket")  # the hosts that land work through a pull request
+HOST_LABELS = {"github": "GitHub", "bitbucket": "Bitbucket"}
 # Local first: a project merges in its own checkout and runs its checks on this
-# machine until a person opts it into GitHub pull requests and Actions.
+# machine until a person opts it into hosted pull requests and CI.
 SETTINGS_DEFAULT = {"ci_signal": "receipts", "source_host": "local"}
 HOSTED_SIGNALS = ("self-hosted-actions", "both")
 
 
 def settings_from(stored):
     """The project's settings from what was set, with each default filled in. A
-    GitHub-hosted project reads its pull requests' checks unless the person chose
+    hosted project reads its pull requests' checks unless the person chose
     otherwise: receipts alone let a PR merge with its CI red, and a live-database
     suite that runs only in CI was never seen."""
     merged = {**SETTINGS_DEFAULT, **stored}
-    if "ci_signal" not in stored and merged["source_host"] == "github":
+    if "ci_signal" not in stored and merged["source_host"] in HOSTED:
         merged["ci_signal"] = "both"
     return merged
 
@@ -123,12 +125,13 @@ def _brief_version(text):
 
 
 class Daemon:
-    def __init__(self, home, provider, source_host, planner_factory, secrets, now, maximum=2, local_host=None):
-        """source_host is the hosted one (GitHub) a project opts into. local_host is the
-        default, built here when not given."""
+    def __init__(self, home, provider, source_host, planner_factory, secrets, now, maximum=2, local_host=None, bitbucket=None):
+        """source_host is GitHub and bitbucket is Bitbucket, the hosted ones a project opts
+        into. local_host is the default, built here when not given."""
         self.home = Home(home)
         self.provider = provider
         self.source_host = source_host
+        self.bitbucket = bitbucket
         self.local_host = local_host or LocalSourceHost(self.project_path, self.home.root / "changes")
         self.planner_factory = planner_factory
         self.secrets = secrets
@@ -201,6 +204,17 @@ class Daemon:
         self.home.save_project(slug, {**self.home.project(slug), "clone": str(clone)})
         self._forget_engines(slug)
         return clone
+
+    def follow_origin(self, slug):
+        """A project that changed hosts has a new origin in the person's checkout, and a
+        clone cut earlier still points at the old one."""
+        record = self.home.project(slug)
+        clone = self.home.root / "clones" / slug
+        origin = subprocess.run(["git", "-C", record["path"], "remote", "get-url", "origin"],
+                                capture_output=True, text=True)
+        if origin.returncode == 0 and (clone / ".git").exists():
+            subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", origin.stdout.strip()],
+                           capture_output=True)
 
     def drop_clone(self, slug):
         """Back to local: the working state returns to the person's checkout, which a
@@ -276,13 +290,13 @@ class Daemon:
         remove, keep = cleanup.plan(path, run_id)
         message = f"chore(runs): prune {run_id}"
         change = None
-        if self.settings(slug)["source_host"] == "github":
+        if self.hosted(slug):
             scratch = self.home.root / "worktrees" / slug / f"_prune-{run_id}"
             branch, base = cleanup.branch_removal(path, remove, f"springer/prune-{run_id}", message, scratch)
             if branch:
                 body = (f"Removes the records of archived run {run_id}: {len(remove)} files. "
                         f"{len(keep)} files stay because the repository cites them by path.")
-                change = self.source_host.open_pr(slug, branch, base, message, body)
+                change = self.host_for(slug).open_pr(slug, branch, base, message, body)
         else:
             change = cleanup.commit_removal(path, remove, message)
             if change and hasattr(self.host_for(slug), "publish"):
@@ -367,8 +381,17 @@ class Daemon:
         self.releases.start(slug, command, settings.get("release_confirm"), path, out_dir, sha, done)
         return out_dir, None
 
+    def hosted(self, slug):
+        return self.settings(slug)["source_host"] in HOSTED
+
+    def host_named(self, name):
+        host = {"local": self.local_host, "github": self.source_host, "bitbucket": self.bitbucket}[name]
+        if host is None:
+            raise InvalidArgs(f"this daemon has no {name} source host")
+        return host
+
     def host_for(self, slug):
-        return self.source_host if self.settings(slug)["source_host"] == "github" else self.local_host
+        return self.host_named(self.settings(slug)["source_host"])
 
     def save_settings(self, slug, **changes):
         record = self.home.project(slug)
@@ -462,8 +485,9 @@ class Daemon:
             try:
                 host.ensure_remote(slug, private=private)
             except RuntimeError as exc:
-                raise InvalidArgs(f"the project has no GitHub repository and one could not be made: {exc}")
-        if self.settings(slug)["source_host"] == "github":
+                label = HOST_LABELS.get(self.settings(slug)["source_host"], "hosted")
+                raise InvalidArgs(f"the project has no {label} repository and one could not be made: {exc}")
+        if self.hosted(slug):
             self.ensure_clone(slug)
         path = self.project_path(slug)
         stale = Worktrees(self.home.root, slug, path).sync_default()

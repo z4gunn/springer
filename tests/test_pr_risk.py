@@ -69,6 +69,11 @@ class PrRiskTest(unittest.TestCase):
             self.assertEqual(r["risk"], "high", cat)
             self.assertIn(cat, r["categories"], cat)
 
+    def test_a_bitbucket_pipeline_file_is_infra(self):
+        self.write({"bitbucket-pipelines.yml": "pipelines: {}\n"})
+        self.commit("ci: pipeline")
+        self.assertEqual((self.assess()["risk"], self.assess()["categories"]), ("high", ["infra"]))
+
     def test_destructive_statement_in_any_file_is_high(self):
         self.write({"src/cleanup.ts": "await db.query('DELETE FROM sessions');\n"})
         self.commit("chore: cleanup")

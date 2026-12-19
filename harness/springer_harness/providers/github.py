@@ -4,31 +4,10 @@ forward so the next worktree starts from what was merged."""
 
 import json
 import re
-import subprocess
 import time
 from pathlib import Path
 
-
-def _run(args, cwd, timeout=120):
-    return subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
-
-
-def _push_rewritten(path, branch):
-    """A harness unit branch that a rebase or restack rewrote after it was pushed is
-    rejected as non-fast-forward. Origin's tip is pushed over only when this branch
-    once held it (it is in the branch's reflog), so the rewrite is this checkout's own
-    and no commit someone else pushed is lost. The lease names that tip, so a push that
-    lands in between still wins. None when the push does not qualify."""
-    if not branch.startswith("unit/"):
-        return None
-    listed = _run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], path)
-    tip = (listed.stdout.split() or [""])[0]
-    if listed.returncode or not tip:
-        return None
-    held = _run(["git", "reflog", "show", "--format=%H", f"refs/heads/{branch}"], path)
-    if tip not in held.stdout.split():
-        return None
-    return _run(["git", "push", "--quiet", "-u", f"--force-with-lease={branch}:{tip}", "origin", branch], path)
+from .git_remote import NO_CHECKS, GitRemoteHost, HostError, _push_rewritten, _run  # noqa: F401, the push helper is this module's too
 
 
 RUNNER_FAULT = "the job failed with every step green"
@@ -43,18 +22,18 @@ PROJECT_INSTALL_STEP = re.compile(r"dependenc|\bdeps\b|packages|\bnpm\b|\bpnpm\b
 # How long a conflict GitHub reports, but a local merge-tree of the same tips does not,
 # is taken for GitHub still recomputing after a push or a base move.
 STALE_CONFLICT_GRACE = 300
-NO_CHECKS = "no checks have reported yet"
 
 
-class GitHubError(RuntimeError):
+class GitHubError(HostError):
     pass
 
 
-class GitHubSourceHost:
+class GitHubSourceHost(GitRemoteHost):
     name = "github"
+    error = GitHubError
 
     def __init__(self, project_path_of):
-        self.project_path_of = project_path_of
+        super().__init__(project_path_of)
         self._stale_conflicts = {}
 
     def _gh(self, project, *args):
@@ -71,16 +50,6 @@ class GitHubSourceHost:
         """Open a pull request the daemon made itself (e.g. a run prune). Returns its URL."""
         return self._gh(project, "pr", "create", "--base", base, "--head", branch, "--title", title,
                         "--body", body).strip().splitlines()[-1]
-
-    def push(self, project, branch):
-        """Send a unit branch's commits to its pull request. A retry commits its fix
-        without pushing, and CI and the reviewer read only what the host has."""
-        path = self.project_path_of(project)
-        pushed = _run(["git", "push", "--quiet", "-u", "origin", branch], path)
-        if pushed.returncode:
-            pushed = _push_rewritten(path, branch) or pushed
-        if pushed.returncode:
-            raise GitHubError(f"git push {branch} failed: {pushed.stderr.strip()[-400:]}")
 
     def open(self, project, branch, base, title=""):
         """Push a branch and return the number of its open PR, opening one when the
@@ -122,22 +91,12 @@ class GitHubSourceHost:
             value = data["mergeable"]
         except (GitHubError, ValueError, KeyError):
             return "unknown"
-        if value == "CONFLICTING" and self._merges_clean(project, data):
+        if value == "CONFLICTING" and self._merges_clean(project, data.get("baseRefName"), data.get("headRefName")):
             key = (project, number, data.get("headRefOid"))
             first = self._stale_conflicts.setdefault(key, time.monotonic())
             if time.monotonic() - first < STALE_CONFLICT_GRACE:
                 return "unknown"
         return {"CONFLICTING": "conflicting", "MERGEABLE": "mergeable"}.get(value, "unknown")
-
-    def _merges_clean(self, project, data):
-        base, head = data.get("baseRefName"), data.get("headRefName")
-        if not base or not head:
-            return False
-        path = self.project_path_of(project)
-        if _run(["git", "fetch", "--quiet", "origin", base, head], path).returncode:
-            return False
-        probe = _run(["git", "merge-tree", "--write-tree", f"origin/{base}", f"origin/{head}"], path)
-        return probe.returncode == 0
 
     def reopen(self, project, number):
         """Close and reopen a PR. GitHub fires a pull_request run on reopen, which is the
@@ -235,21 +194,6 @@ class GitHubSourceHost:
 
     def diff(self, project, number):
         return self._gh(project, "pr", "diff", str(number))
-
-    def sync(self, project):
-        """Bring the main checkout's default branch up to origin after a merge, replaying
-        the daemon's own unpushed records, and leaving a dirty one alone."""
-        from ..scheduler.worktrees import catch_up
-        return catch_up(self.project_path_of(project))
-
-    def publish(self, project, branch):
-        """Push a branch the harness moved itself (e.g. an integrated artifact unit)."""
-        path = self.project_path_of(project)
-        if _run(["git", "remote", "get-url", "origin"], path).returncode == 0:
-            if _run(["git", "push", "--quiet", "origin", branch], path).returncode and branch == "HEAD":
-                # Origin moved under a record commit: replay it onto origin, which pushes.
-                from ..scheduler.worktrees import catch_up
-                catch_up(path)
 
     def ensure_remote(self, project, private=True):
         """A project with no origin gets a GitHub repository of its own name. Returns

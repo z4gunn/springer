@@ -402,7 +402,7 @@ Gate notifications go to channels with numbered options. Replying with a number 
 | Slot | v1 implementation | Later | Contract |
 |------|-------------------|-------|----------|
 | Coding agent | Claude Code (Agent SDK), plus a mock provider for tests | Codex, Gemini CLI, OpenCode as reviewers through an adapter, builder parity later | spawn(role, brief, allowlist, mcp) returns an event stream, result, cost, usage |
-| Source host | Local (the default) and GitHub | GitLab, Forgejo | open a change or PR, merge, retarget stacked branches, report mergeability |
+| Source host | Local (the default), GitHub, and Bitbucket Cloud | GitLab, Forgejo | open a change or PR, merge, retarget stacked branches, report mergeability |
 | Backlog | Files in the repo plus the TUI board (the default, not a fallback) | Linear, GitHub Projects, Jira as one-way projections | project stories and states one way |
 | Channel | Slack over Socket Mode (built) | Desktop notification, Telegram, Discord, email | post a gate, close it when answered, reply in its thread, post a line; a button answers the gate |
 | Design tools | Playwright, impeccable, ui-ux-pro-max detected | Claude Design, Figma MCP | wired into the design skills when present |

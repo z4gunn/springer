@@ -119,7 +119,7 @@ Springer's agents and skills are fixed. What they run on is yours.
 | Slot | Choices |
 |------|---------|
 | Coding agent | Claude Code on your subscription. Other agents can be added as reviewers |
-| Source host | Local merges (the default), GitHub (free tier works, Actions optional), GitLab, Forgejo |
+| Source host | Local merges (the default), GitHub (free tier works, Actions optional), Bitbucket Cloud, GitLab, Forgejo |
 | Backlog | Files in the repo, shown on the TUI board and in Slack. Work starts from `/springer polish` or `/springer build` |
 | Notifications | Desktop, Slack, Telegram, Discord, email. Reply with a number to answer a gate |
 | Deploy target | Cloud (Vercel, Supabase) or self-hosted (one VPS, Compose, Coolify or Dokploy) |

@@ -1267,6 +1267,7 @@ class LocalHostTest(unittest.TestCase):
         self.assertIn("Do not push", PR_STEPS["local"])
         self.assertIn("Do not push", PR_STEPS["joins"])
         self.assertIn("spgr-create-pr", PR_STEPS["github"])
+        self.assertIn("Do not push", PR_STEPS["bitbucket"])
 
 
 class GitHubTest(FakeBinCase):

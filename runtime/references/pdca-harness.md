@@ -162,7 +162,7 @@ rules keep the three in step.
 
 Git's default branch is the code truth. Every mode lands through a PR, or
 a commit the person makes themselves, and the daemon never shares a working
-tree with a person. On a GitHub-hosted project the daemon owns a clone in
+tree with a person. On a hosted project (GitHub or Bitbucket) the daemon owns a clone in
 its home, and that clone is the run store root: records are committed and
 pushed from it, a session writes there by the absolute path in its brief,
 and the person's checkout holds committed records only. The daemon reads
