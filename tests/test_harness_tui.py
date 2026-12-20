@@ -1147,7 +1147,8 @@ class AllScreensTest(TuiCase):
             await self.until(pilot, lambda: self.app.query_one("#chat").size.height == 2)
             await pilot.press("enter")
             screen = await self.see(pilot, 'searched "exportRows", read 2 files', "It stops at the first page (src/a.ts:48).",
-                                    "• two", "read at", "$0.01")
+                                    "• two", "read at", "cost [$0.01]")
+            self.assertEqual(screen.count("why does export"), 1, "the question is not repeated under the input")
             self.assertNotIn("src/b.ts", screen, "what was read is folded")
             self.assertEqual(self.app.query_one("#chat", TextArea).text, "")
             await pilot.press("ctrl+o")
@@ -1294,7 +1295,7 @@ class AllScreensTest(TuiCase):
                     break
             await self.see(pilot, "G-0001")
             await pilot.press("slash", "enter")
-            await self.see(pilot, "G-0001 needs you", "about gate G-0001")
+            await self.see(pilot, "G-0001 needs you", "about [gate G-0001]")
             await pilot.press(*"what is this", "enter")
             await self.see(pilot, "This is the mock coding agent")
             message = self.daemon.provider.conversed[0]["message"]

@@ -53,6 +53,7 @@ class SpringerApp(App):
     .chat-note { margin-bottom: 1; }
     .chat-row Markdown { width: 1fr; padding: 0; margin: 0; background: $background; }
     .chat-row Markdown MarkdownBlock > .code_inline { background: %(card)s; color: %(text)s; }
+    .chat-row Markdown > MarkdownBlock:last-child { margin-bottom: 0; }
     .chat-row MarkdownHeader { color: %(text)s; background: $background; text-style: bold; content-align: left top; margin: 0 0 1 0; }
     .chat-row MarkdownBullet { color: %(dim)s; }
     .chat-row MarkdownFence { background: %(card)s; margin: 0 0 1 0; }
@@ -68,7 +69,9 @@ class SpringerApp(App):
     #chat { height: auto; min-height: 1; width: 1fr; border: none; padding: 0; background: $background;
             scrollbar-size-vertical: 1; scrollbar-color: %(border)s; scrollbar-background: $background; }
     #chat:focus { border: none; background: $background; background-tint: transparent; }
-    #chat-status { height: 1; padding: 0 2; display: none; }
+    #chat-status { height: 1; padding: 0 2; margin-bottom: 1; display: none; }
+    #chat-facts { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    #chat-keys { width: auto; height: 1; margin-left: 2; }
     #chat-bar.open #chat-status { display: block; }
     #sessions-list { height: auto; max-height: 20; border: none; background: %(card)s; }
     #footer { dock: bottom; height: 1; }

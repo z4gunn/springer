@@ -19,7 +19,7 @@ from textual.worker import get_current_worker
 from .client import ApiError, ConnectionLost, run_path
 from .dialogs import Dialog
 from .panes import Pane
-from .theme import TIERS, join, keys, lines, paint
+from .theme import TIERS, chip, join, keys, lines, paint
 
 COMMANDS = {
     "/help": "what chat can do, and its keys",
@@ -97,7 +97,9 @@ class ChatBar(Vertical):
         with Horizontal(id="prompt"):
             yield Static(paint("› ", "you", bold=True), id="prompt-mark")
             yield ChatInput(id="chat", highlight_cursor_line=False, placeholder=ChatInput.AWAY)
-        yield Static("", id="chat-status", markup=False)
+        with Horizontal(id="chat-status"):
+            yield Static("", id="chat-facts", markup=False)
+            yield Static("", id="chat-keys", markup=False)
 
     def on_mount(self):
         self.cap(self.app.size.height)
@@ -345,18 +347,16 @@ class ChatPane(Pane):
 
     def _status(self):
         session = self.session or {}
-        parts = [paint(session.get("model") or self.model or "sonnet", "text")]
+        parts = [chip("model", session.get("model") or self.model or "sonnet")]
         if session:
-            title = session["title"]
-            parts += [paint(f'"{title if len(title) <= 20 else title[:19] + "…"}"', "dim"),
-                      paint(f"context {session['context_percent']:.0f}%", "dim"), paint(f"${session['cost_usd']:.2f}", "dim")]
+            parts += [chip("context", f"{session['context_percent']:.0f}%"), chip("cost", f"${session['cost_usd']:.2f}")]
         if self.about:
-            parts.append(paint(f"about {self.about[:30]}", "dim"))
+            parts.append(chip("about", self.about))
         shown = []
         for part in parts:
-            shown += [paint(" · ", "dim"), part] if shown else [part]
-        hint = keys(("esc", "stop")) if self.busy else keys(("esc", "leave"))
-        self.screen.query_one("#chat-status", Static).update(join(*shown, "   ", hint))
+            shown += [paint("  ·  ", "dim"), part] if shown else [part]
+        self.screen.query_one("#chat-facts", Static).update(join(*shown))
+        self.screen.query_one("#chat-keys", Static).update(keys(("esc", "stop" if self.busy else "leave")))
 
     # --- keys ---
 
