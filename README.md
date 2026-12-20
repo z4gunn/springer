@@ -227,6 +227,8 @@ Run `springer` from any directory. It starts the daemon when none is running and
 | `r` | Run | Units in flight, what each one costs, and the open gates. A gate is answered here with a number key |
 | `/` | Chat | Ask about the run in plain words |
 
+`q` asks before it quits. The daemon keeps running without the TUI.
+
 A new project gets its own repository with the runtime installed in it. Adopting shows everything it would add before it writes, never replaces a file the repository already has, and defaults the project to the `polish` lane because the product already exists.
 
 For one fix on a product that already runs, skip the TUI:

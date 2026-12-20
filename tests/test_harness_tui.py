@@ -1223,6 +1223,17 @@ class AllScreensTest(TuiCase):
             await pilot.press("escape", "up", "slash", "enter")
             await self.until(pilot, lambda: self.app.project == "acme" and box.text == "for acme")
 
+            # There and back before the other project's conversation is read at all.
+            await self.until(pilot, lambda: not self.app._refreshing)
+            self.app._refreshing = True  # no refresh starts
+            await pilot.press("escape", "down", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "beta")
+            await pilot.press("escape", "up", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "acme")
+            self.assertEqual(box.text, "")
+            self.app._refreshing = False
+            await self.until(pilot, lambda: box.text == "for acme")
+
     async def test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from(self):
         self.replies(["First answer."], ["Second answer."])
         async with self.app.run_test(size=self.SIZE) as pilot:
@@ -1310,10 +1321,35 @@ class AllScreensTest(TuiCase):
                     await self.see(pilot, "q quit")
                     if how == "key":
                         await pilot.press("q")
+                        await self.dialog(pilot, ConfirmDialog)
+                        await self.see(pilot, "Quit Springer?", "a run in progress carries on")
+                        self.assertNotIn("is lost", self.text())
+                        await pilot.press("n")
+                        await self.until(pilot, lambda: not isinstance(self.app.screen, ConfirmDialog))
+                        self.assertFalse(self.app._exit)
+                        await pilot.press("q")
+                        await self.dialog(pilot, ConfirmDialog)
+                        await pilot.press("y")
                     else:
                         await self.chat(pilot)
                         await pilot.press(*how, "enter")
                     await self.until(pilot, lambda: self.app._exit)
+
+    async def test_quit_says_what_is_not_saved(self):
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.open_acme(pilot)
+            await self.see(pilot, "✓ Problem")
+            await pilot.press("slash", *"half a thought")
+            await self.until(pilot, lambda: self.app.showing == "chat")
+            await pilot.press("escape")
+            self.app.query_one("#editor", TextArea).text = "not saved yet"
+            await pilot.press("q")
+            await self.see(pilot, "Quit Springer?", "not saved in the brief", "not sent in chat")
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(self.app.screen, ConfirmDialog))
+            self.assertEqual(self.app.query_one("#chat", TextArea).text, "half a thought")
+            await pilot.press("ctrl+c")
+            await self.until(pilot, lambda: self.app._exit)
 
     async def test_an_80_column_terminal_keeps_the_whole_header(self):
         run_id = self.start_run()

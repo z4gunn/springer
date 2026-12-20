@@ -37,6 +37,7 @@ HELP = ("Chat answers from the project's files and the run's records. It cannot 
         + "\n".join(f"  {name:10} {what}" for name, what in COMMANDS.items())
         + "\n\n  enter      send\n  ctrl+j     new line\n  ctrl+o     show or fold what was read\n"
           "  page up    scroll back, page down forward\n  esc        stop the reply, or leave chat when there is none")
+UNREAD = object()  # no project is named this, so the next load reads the conversation again
 PICTURED = 200  # the entries drawn when a conversation opens, newest kept
 VERBS = {"Read": ("read", "file"), "Grep": ("ran", "search"), "Glob": ("listed", "pattern")}
 
@@ -238,6 +239,9 @@ class ChatPane(Pane):
             self._forget()
             project = self.app.project
             found = await self.client.get(f"/v1/projects/{project}/chats") if project else []
+            if project != self.app.project:  # another project was opened meanwhile
+                self.app.mark_dirty()
+                return
             self.project = project
             await self._open(found[0] if found else None)
             if self._send_on_load:
@@ -252,7 +256,8 @@ class ChatPane(Pane):
         self.session, self.model = session, None
         await self.log_view.remove_children()
         if not self.input.text:  # what was typed while this loaded stays
-            self.input.text = self.drafts.pop(self._key(), "")
+            unsent = self.drafts.pop((self.project, None), "")  # typed before its conversation was known
+            self.input.text = self.drafts.pop(self._key(), "") or unsent
             self.input.move_cursor(self.input.document.end)
         if session:
             await self._refetch()
@@ -275,6 +280,19 @@ class ChatPane(Pane):
         if self.input.text.strip():
             self.drafts[self._key()] = self.input.text
         self.input.text = ""
+
+    def unsent(self):
+        return bool(self.input.text.strip() or self.drafts)
+
+    def leave_project(self):
+        """Another project is opening. Coming back before its conversation is read must
+        still read this one again, so nothing here counts as loaded."""
+        if self.project != self.app.project:  # typed before this project's conversation was read
+            self._forget()
+            self.project, self.session = self.app.project, None
+        self.set_aside()
+        self._forget()
+        self.project, self.session = UNREAD, None
 
     # --- drawing ---
 

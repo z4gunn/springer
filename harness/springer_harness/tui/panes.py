@@ -302,6 +302,9 @@ class BriefPane(Pane):
         yield Static("", id="critique", markup=False)
         yield Static("", id="brief-keys", classes="hint")
 
+    def unsaved(self):
+        return bool(self.brief) and self._dirty()
+
     def _dirty(self):
         return self.section is not None and self.query_one("#editor", TextArea).text != self.loaded_body
 

@@ -146,7 +146,7 @@ class SpringerApp(App):
     """ % C
     BINDINGS = [Binding("p", "show('projects')", "projects"), Binding("b", "show('brief')", "brief"),
                 Binding("k", "show('backlog')", "backlog"), Binding("r", "show('run')", "run"),
-                Binding("slash", "chat", "chat"), Binding("q", "quit", "quit"),
+                Binding("slash", "chat", "chat"), Binding("q", "ask_quit", "quit"),
                 Binding("ctrl+c", "quit", "quit", priority=True)]
 
     def __init__(self, client, open_url=webbrowser.open):
@@ -235,6 +235,20 @@ class SpringerApp(App):
         self._pane(name).focus_main()
         self.mark_dirty()
 
+    def action_ask_quit(self):
+        """q is one key, beside the keys that change screens, so it asks. ctrl+c and quit
+        typed in chat are meant, and leave at once."""
+        self.spawn(self._ask_quit())
+
+    async def _ask_quit(self):
+        says = ["The daemon keeps running, so a run in progress carries on."]
+        if self._pane("brief").unsaved():
+            says.append("The text you have not saved in the brief is lost.")
+        if self._pane("chat").unsent():
+            says.append("The message you have not sent in chat is lost.")
+        if await self.push_screen_wait(ConfirmDialog({"summary": "Quit Springer?", "consequences": says})):
+            self.exit()
+
     def action_show(self, name):
         self.show(name)
 
@@ -274,7 +288,7 @@ class SpringerApp(App):
 
     def _enter_project(self, slug):
         if slug != self.project:
-            self._pane("chat").set_aside()
+            self._pane("chat").leave_project()
             self.project = slug
             self.select_run(None)
 
