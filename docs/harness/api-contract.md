@@ -363,6 +363,7 @@ This section is used to check the contract against what the target README promis
 | Run | Waiting on usage window, list-price spend | `waiting_on`, GET /v1/usage, GET {run}/metrics |
 | Run | Design gate opens the browser | `design_session`, GET design-session |
 | Chat | Ask, and read the answer as it is written | POST /v1/chat, GET chats |
+| Chat | The input under every screen, opening the conversation when typed in | GET /v1/projects/{slug}/chats |
 | Chat | Stop a reply | POST /v1/chat/stop |
 | Chat | Earlier conversations | GET chats, GET one conversation |
 | All | Audit of applied operations | GET /v1/audit |

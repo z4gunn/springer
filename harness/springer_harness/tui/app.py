@@ -12,7 +12,7 @@ from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical
 from textual.widgets import ContentSwitcher, DataTable, Static
 
-from .chat import ChatPane
+from .chat import ChatBar, ChatPane
 from .client import ApiError, ConnectionLost, run_path
 from .dialogs import ConfirmDialog
 from .panes import BacklogPane, BriefPane, ProjectsPane, RunPane
@@ -62,12 +62,14 @@ class SpringerApp(App):
     .chat-row MarkdownTableContent > .markdown-table--header { color: %(dim)s; }
     #chat-needs-you { height: 1; padding: 0 2; display: none; }
     #chat-commands { height: auto; padding: 0 4; display: none; }
-    #prompt { height: auto; max-height: 9; border-top: solid %(border)s; padding: 0 2; }
+    #chat-bar { height: auto; }
+    #prompt { height: auto; border-top: solid %(border)s; border-bottom: solid %(border)s; padding: 0 2; }
     #prompt-mark { width: 2; height: 1; }
-    #chat { height: auto; min-height: 1; max-height: 8; width: 1fr; border: none; padding: 0; background: $background;
+    #chat { height: auto; min-height: 1; width: 1fr; border: none; padding: 0; background: $background;
             scrollbar-size-vertical: 1; scrollbar-color: %(border)s; scrollbar-background: $background; }
     #chat:focus { border: none; background: $background; background-tint: transparent; }
-    #chat-status { height: 1; padding: 0 2; }
+    #chat-status { height: 1; padding: 0 2; display: none; }
+    #chat-bar.open #chat-status { display: block; }
     #sessions-list { height: auto; max-height: 20; border: none; background: %(card)s; }
     #footer { dock: bottom; height: 1; }
     #statusline { height: 1; padding: 0 2; }
@@ -155,6 +157,7 @@ class SpringerApp(App):
         self._refreshing = False
         self._run_watch = None
         self._idle = 0.0
+        self._main_screen = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="topbar"):
@@ -173,6 +176,7 @@ class SpringerApp(App):
             yield BacklogPane(id="backlog-pane")
             yield RunPane(id="run-pane")
             yield ChatPane(id="chat-pane")
+        yield ChatBar(id="chat-bar")
         with Vertical(id="footer"):
             yield Static("", id="statusline", markup=False)
 
@@ -184,6 +188,10 @@ class SpringerApp(App):
         self.set_interval(REFRESH_SECONDS, self._tick)
         self.run_worker(self._watch("/v1/events"), name="daemon-stream")
         self.main.query_one("#projects").focus()
+
+    def on_resize(self, event):
+        for bar in self._main_screen.query(ChatBar) if self._main_screen else ():
+            bar.cap(event.size.height)
 
     @property
     def main(self):
@@ -214,8 +222,13 @@ class SpringerApp(App):
         switcher = self.main.query_one("#panes", ContentSwitcher)
         return self.main.query_one(f"#{name}-pane") if name else self.main.query_one(f"#{switcher.current}")
 
+    @property
+    def showing(self):
+        return self.main.query_one("#panes", ContentSwitcher).current.removesuffix("-pane")
+
     def show(self, name):
         self.main.query_one("#panes", ContentSwitcher).current = f"{name}-pane"
+        self.main.query_one("#chat-bar").set_class(name == "chat", "open")
         self._pane(name).focus_main()
         self.mark_dirty()
 
@@ -223,24 +236,25 @@ class SpringerApp(App):
         self.show(name)
 
     def action_chat(self):
-        """Chat opens over any screen with what is selected there. On the projects list
-        that is the highlighted project, when none is open yet."""
-        current = self.main.query_one("#panes", ContentSwitcher).current.removesuffix("-pane")
-        if current == "chat":
-            self._pane("chat").focus_main()
-            return
-        about = self._pane().selection()
-        if current == "projects":
-            self.spawn(self._chat_about(self._pane().table_key(self.main.query_one("#projects", DataTable))))
-            return
-        self._pane("chat").opened_from(current, about)
+        """Put the cursor in the input. The screen stays until something is typed."""
+        self._pane("chat").focus_main()
+
+    def chat_focused(self):
+        """From the projects list, chat is about the highlighted project. It is opened before
+        anything is typed, so a draft for the last project does not go to this one."""
+        if self.showing == "projects":
+            slug = self._pane().table_key(self.main.query_one("#projects", DataTable))
+            if slug and slug != self.project:
+                self._enter_project(slug)
+                self.spawn(self.open_project(slug, show=False))
+
+    def open_chat(self):
+        """The conversation, with what was selected on the screen it was opened from."""
+        self._pane("chat").opened_from(self.showing, self._pane().selection())
         self.show("chat")
 
-    async def _chat_about(self, slug):
-        if slug and slug != self.project:
-            await self.open_project(slug, show=False)
-        self._pane("chat").opened_from("projects", None)
-        self.show("chat")
+    def leave_input(self):
+        self._pane().focus_main()
 
     def select_run(self, run_id):
         self.run_id = run_id
@@ -255,8 +269,14 @@ class SpringerApp(App):
             path = run_path(self.project, run_id) + "/events"
             self._run_watch = self.run_worker(self._watch(path, resume=True), name="run-stream")
 
+    def _enter_project(self, slug):
+        if slug != self.project:
+            self._pane("chat").set_aside()
+            self.project = slug
+            self.select_run(None)
+
     async def open_project(self, slug, show=True):
-        self.project = slug
+        self._enter_project(slug)
         project = await self.client.get(f"/v1/projects/{slug}")
         run = project["active_run"]
         runs = await self.client.get(f"/v1/projects/{slug}/runs")
@@ -350,7 +370,7 @@ class SpringerApp(App):
                        chip("resets", time.strftime("%H:%M", time.localtime(resets)))]
         where = " · ".join(x for x in (self.project, self.run_id) if x)
         self.main.query_one("#where", Static).update(paint(where, "dim"))
-        current = self.main.query_one("#panes", ContentSwitcher).current.removesuffix("-pane")
+        current = self.showing
         tabs = []
         for key, name in (("p", "projects"), ("b", "brief"), ("k", "backlog"), ("r", "run"), ("/", "chat"), ("q", "quit")):
             tabs += [paint("  " if tabs else "")]

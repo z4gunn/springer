@@ -1126,7 +1126,7 @@ class AllScreensTest(TuiCase):
 
     async def chat(self, pilot):
         await self.see(pilot, "Acme")
-        await pilot.press("slash")
+        await pilot.press("slash", "enter")
         await self.see(pilot, "Ask about the code, the run, or the backlog.")
         self.assertTrue(self.app.query_one("#chat", TextArea).has_focus)
 
@@ -1157,6 +1157,71 @@ class AllScreensTest(TuiCase):
             self.assertEqual([c["resume"] for c in self.daemon.provider.conversed], [None, "mock-conversation"])
             self.assertEqual(len(self.app.query(".live")), 0)
 
+    async def test_the_input_is_under_every_screen_and_typing_opens_the_conversation(self):
+        self.start_run()
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.open_acme(pilot)
+            box = self.app.query_one("#chat", TextArea)
+            for key, name in (("p", "projects"), ("b", "brief"), ("k", "backlog"), ("r", "run")):
+                with self.subTest(name):
+                    await pilot.press(key)
+                    await self.see(pilot, "/ to ask about this project")
+                    await pilot.press("slash")
+                    await self.see(pilot, "Ask about this project. / for commands.")
+                    self.assertEqual((self.app.showing, box.has_focus), (name, True), "the screen stays until something is typed")
+                    await pilot.press("escape")
+                    self.assertEqual((self.app.showing, box.has_focus), (name, False))
+                    await pilot.press("slash", "w")
+                    await self.until(pilot, lambda: self.app.showing == "chat")
+                    self.assertEqual((box.text, box.has_focus), ("w", True), "the character that opened it is kept")
+                    await pilot.press("backspace", "escape")
+                    await self.until(pilot, lambda: self.app.showing == name)
+
+    async def test_the_input_grows_with_wrapped_lines_and_shrinks_back(self):
+        async with self.app.run_test(size=(60, 40)) as pilot:
+            await self.chat(pilot)
+            box = self.app.query_one("#chat", TextArea)
+            await pilot.press(*("word " * 25))
+            await self.until(pilot, lambda: box.size.height == 3)
+            self.assertEqual(box.scroll_offset.y, 0, "the first line is still in view")
+            box.text = "line\n" * 60
+            await self.until(pilot, lambda: box.size.height == 16)
+            self.assertGreater(self.app.query_one("#chat-log").size.height, 5, "the conversation keeps room")
+            await pilot.resize_terminal(60, 30)
+            await self.until(pilot, lambda: box.size.height == 12)
+            box.text = ""
+            await self.until(pilot, lambda: box.size.height == 1)
+
+    async def test_enter_before_the_conversation_is_read_sends_to_it(self):
+        self.replies(["First answer."], ["Second answer."])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"one", "enter")
+            await self.see(pilot, "First answer.", "read at")
+        self.app = SpringerApp(self.client, open_url=self.opened.append)
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.see(pilot, "Acme")
+            await pilot.press("slash", *"two", "enter")
+            await self.see(pilot, "First answer.", "Second answer.")
+            self.assertEqual([c["resume"] for c in self.daemon.provider.conversed], [None, "mock-conversation"])
+
+    async def test_a_draft_stays_with_its_project(self):
+        other = git_project(self.root / "beta")
+        self.daemon.home.save_project("beta", {"slug": "beta", "name": "Beta", "path": str(other), "archived": False,
+                                               "runtime_version": "abc"})
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.see(pilot, "Acme", "Beta")
+            box = self.app.query_one("#chat", TextArea)
+            await pilot.press("slash", *"for acme")
+            await self.see(pilot, "Ask about the code, the run, or the backlog.")
+            await pilot.press("escape", "down", "slash")
+            await self.until(pilot, lambda: self.app.project == "beta")
+            self.assertEqual(box.text, "")
+            await pilot.press("enter")
+            await self.see(pilot, "Ask about the code, the run, or the backlog.")
+            await pilot.press("escape", "up", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "acme" and box.text == "for acme")
+
     async def test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from(self):
         self.replies(["First answer."], ["Second answer."])
         async with self.app.run_test(size=self.SIZE) as pilot:
@@ -1169,7 +1234,8 @@ class AllScreensTest(TuiCase):
             await self.see(pilot, "Second answer.", "read at")
             await pilot.press(*"half a thought", "escape")
             await self.see(pilot, "PROFILE")
-            await pilot.press("slash")
+            self.assertIn("half a thought", self.text(), "a draft stays in the input on every screen")
+            await pilot.press("slash", "enter")
             await self.see(pilot, "Second answer.", "half a thought")
             self.app.query_one("#chat", TextArea).text = ""
             await pilot.press(*"/sessions", "enter")
@@ -1180,7 +1246,7 @@ class AllScreensTest(TuiCase):
         self.app = SpringerApp(self.client, open_url=self.opened.append)
         async with self.app.run_test(size=self.SIZE) as pilot:
             await self.see(pilot, "Acme")
-            await pilot.press("slash")
+            await pilot.press("slash", "enter")
             await self.see(pilot, "Second answer.")
 
     async def test_esc_stops_a_reply_and_keeps_what_it_said(self):
@@ -1227,7 +1293,7 @@ class AllScreensTest(TuiCase):
                 if any(not g["content"]["digest"] for g in self.daemon.engine("acme", run_id).gates.open_gates()):
                     break
             await self.see(pilot, "G-0001")
-            await pilot.press("slash")
+            await pilot.press("slash", "enter")
             await self.see(pilot, "G-0001 needs you", "about gate G-0001")
             await pilot.press(*"what is this", "enter")
             await self.see(pilot, "This is the mock coding agent")
@@ -1378,6 +1444,8 @@ COVERAGE = {
     ("Run", "Waiting on usage window, list-price spend"): (RunScreenTest, "test_waiting_on_usage_window_and_list_price_spend"),
     ("Run", "Design gate opens the browser"): (RunScreenTest, "test_design_gate_opens_the_browser"),
     ("Chat", "Ask, and read the answer as it is written"): (AllScreensTest, "test_chat"),
+    ("Chat", "The input under every screen, opening the conversation when typed in"):
+        (AllScreensTest, "test_the_input_is_under_every_screen_and_typing_opens_the_conversation"),
     ("Chat", "Stop a reply"): (AllScreensTest, "test_esc_stops_a_reply_and_keeps_what_it_said"),
     ("Chat", "Earlier conversations"):
         (AllScreensTest, "test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from"),

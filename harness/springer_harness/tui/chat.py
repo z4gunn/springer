@@ -1,6 +1,7 @@
-"""The chat screen: the whole screen is the conversation, the input grows with what is
-typed, and a reply is shown as it is written. The daemon keeps the conversation, so this
-pane holds only what is on screen and the drafts not yet sent."""
+"""Chat: an input under every screen, which grows with what is typed, and a screen that is
+the conversation, which opens at the first character. A reply is shown as it is written. The
+daemon keeps the conversation, so this holds only what is on screen and the drafts not yet
+sent."""
 
 import re
 
@@ -61,18 +62,61 @@ class ChatInput(TextArea):
     class Sent(Message):
         pass
 
+    AWAY = "/ to ask about this project"
+    HERE = "Ask about this project. / for commands."
+
+    def on_focus(self):
+        self.placeholder = self.HERE
+        self.app.chat_focused()
+
+    def on_blur(self):
+        self.placeholder = self.AWAY
+
     async def _on_key(self, event):
         pane = self.screen.query_one(ChatPane)
-        act = {"enter": lambda: self.post_message(self.Sent()), "ctrl+j": lambda: self.insert("\n"),
-               "shift+enter": lambda: self.insert("\n"), "escape": pane.action_leave, "tab": pane.complete,
-               "ctrl+o": pane.action_tools, "pageup": lambda: pane.scroll(-1), "pagedown": lambda: pane.scroll(1),
-               }.get(event.key)
+        act = {"ctrl+j": lambda: self.insert("\n"), "shift+enter": lambda: self.insert("\n")}
+        if self.app.showing == "chat":
+            act |= {"enter": lambda: self.post_message(self.Sent()), "escape": pane.action_leave, "tab": pane.complete,
+                    "ctrl+o": pane.action_tools, "pageup": lambda: pane.scroll(-1), "pagedown": lambda: pane.scroll(1)}
+        else:  # under another screen: enter opens the conversation, and the rest goes back to that screen
+            act |= {"enter": self.app.open_chat, "escape": self.app.leave_input, "tab": self.app.leave_input}
+        act = act.get(event.key)
         if act is None:
             await super()._on_key(event)
             return
         event.stop()
         event.prevent_default()
         act()
+
+
+class ChatBar(Vertical):
+    """The input, under every screen. The first character typed opens the conversation."""
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="chat-commands", markup=False)
+        with Horizontal(id="prompt"):
+            yield Static(paint("› ", "you", bold=True), id="prompt-mark")
+            yield ChatInput(id="chat", highlight_cursor_line=False, placeholder=ChatInput.AWAY)
+        yield Static("", id="chat-status", markup=False)
+
+    def on_mount(self):
+        self.cap(self.app.size.height)
+
+    def cap(self, rows):
+        """Two fifths of the terminal at most, then the input scrolls. Both heights are set
+        because a frame that fits its content does not see the content's own limit."""
+        most = max(3, rows * 2 // 5)
+        self.query_one(ChatInput).styles.max_height = most
+        self.query_one("#prompt").styles.max_height = most + 2  # its two rules
+
+    def on_text_area_changed(self, _):
+        box = self.query_one(ChatInput)
+        self.screen.query_one(ChatPane).typed()
+        if box.has_focus and box.text and self.app.showing != "chat":
+            self.app.open_chat()
+
+    def on_chat_input_sent(self, _):
+        self.screen.query_one(ChatPane).submit()
 
 
 class StoneTheme(HighlightTheme):
@@ -141,7 +185,6 @@ class SessionsDialog(Dialog):
 
 
 class ChatPane(Pane):
-    focus_id = "#chat"
     BINDINGS = [Binding("escape", "leave", "leave"), Binding("ctrl+o", "tools", "tools")]
 
     def __init__(self, **kwargs):
@@ -153,6 +196,7 @@ class ChatPane(Pane):
         self.came_from = "projects"
         self.expanded = False
         self.drafts = {}
+        self._send_on_load = False  # enter was pressed before the conversation was read
         self._drawn = 0  # entries on screen
         self._reply = None  # the worker following a reply
         self._live = None  # the passage being written
@@ -162,11 +206,6 @@ class ChatPane(Pane):
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="chat-log")
         yield Static("", id="chat-needs-you", markup=False)
-        yield Static("", id="chat-commands", markup=False)
-        with Horizontal(id="prompt"):
-            yield Static(paint("› ", "you", bold=True), id="prompt-mark")
-            yield ChatInput(id="chat", highlight_cursor_line=False, placeholder="Ask about this project. / for commands.")
-        yield Static("", id="chat-status", markup=False)
 
     @property
     def log_view(self):
@@ -174,7 +213,10 @@ class ChatPane(Pane):
 
     @property
     def input(self):
-        return self.query_one("#chat", ChatInput)
+        return self.screen.query_one("#chat", ChatInput)
+
+    def focus_main(self):
+        self.input.focus()
 
     @property
     def busy(self):
@@ -191,11 +233,13 @@ class ChatPane(Pane):
 
     async def load(self):
         if self.app.project != self.project:
-            self._keep_draft()
             self._forget()
-            self.project = self.app.project
-            found = await self.client.get(f"/v1/projects/{self.project}/chats") if self.project else []
+            project = self.app.project
+            found = await self.client.get(f"/v1/projects/{project}/chats") if project else []
+            self.project = project
             await self._open(found[0] if found else None)
+            if self._send_on_load:
+                self.submit()
         elif self.session and self.session["busy"] and self._reply is None:
             await self._refetch()  # a reply another client asked for, or one this screen left
         await self._needs_you()
@@ -205,8 +249,9 @@ class ChatPane(Pane):
         self._forget()
         self.session, self.model = session, None
         await self.log_view.remove_children()
-        self.input.text = self.drafts.pop(self._key(), "")
-        self.input.move_cursor(self.input.document.end)
+        if not self.input.text:  # what was typed while this loaded stays
+            self.input.text = self.drafts.pop(self._key(), "")
+            self.input.move_cursor(self.input.document.end)
         if session:
             await self._refetch()
         else:
@@ -223,9 +268,11 @@ class ChatPane(Pane):
     def _key(self):
         return self.project, self.session["session_id"] if self.session else None
 
-    def _keep_draft(self):
+    def set_aside(self):
+        """Keep what is typed for this conversation, and clear the input for another."""
         if self.input.text.strip():
             self.drafts[self._key()] = self.input.text
+        self.input.text = ""
 
     # --- drawing ---
 
@@ -309,7 +356,7 @@ class ChatPane(Pane):
         for part in parts:
             shown += [paint(" · ", "dim"), part] if shown else [part]
         hint = keys(("esc", "stop")) if self.busy else keys(("esc", "leave"))
-        self.query_one("#chat-status", Static).update(join(*shown, "   ", hint))
+        self.screen.query_one("#chat-status", Static).update(join(*shown, "   ", hint))
 
     # --- keys ---
 
@@ -338,9 +385,10 @@ class ChatPane(Pane):
             self.input.text = matches[0] + (" " if matches[0] == "/model" else "")
             self.input.move_cursor(self.input.document.end)
 
-    def on_text_area_changed(self, _):
+    def typed(self):
+        self._send_on_load = False
         found = self._matches()
-        listing = self.query_one("#chat-commands", Static)
+        listing = self.screen.query_one("#chat-commands", Static)
         listing.display = bool(found)
         listing.update(lines([join(paint(f"{c:11}", "text"), paint(COMMANDS[c], "dim")) for c in found]))
 
@@ -351,12 +399,15 @@ class ChatPane(Pane):
 
     # --- sending ---
 
-    def on_chat_input_sent(self, _):
+    def submit(self):
         text = self.input.text.strip()
         if not text:
             return
         if text.lower() in QUIT_WORDS:
             self.app.exit()
+            return
+        if self.project != self.app.project:
+            self._send_on_load = True  # it goes to the conversation being read
             return
         command = text.split()[0]
         if re.fullmatch(r"/[a-z]+", command) and "\n" not in text:
@@ -384,7 +435,7 @@ class ChatPane(Pane):
             picked = await self.app.push_screen_wait(
                 SessionsDialog(await self.client.get(f"/v1/projects/{self.project}/chats")))
             if picked is not None:
-                self._keep_draft()
+                self.set_aside()
                 found = await self.client.get(f"/v1/projects/{self.project}/chats") if picked else []
                 await self._open(next((s for s in found if s["session_id"] == picked), None))
             self.focus_main()
