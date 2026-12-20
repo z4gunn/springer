@@ -1,6 +1,8 @@
 """The HTTP and SSE surface. See docs/harness/api-contract.md, which this implements."""
 
 import asyncio
+import base64
+import binascii
 import html
 import json
 import secrets
@@ -14,7 +16,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ..build import build_id
 from ..check.critique import critique
 from ..common import iso, parse_iso, read_json
-from ..errors import HarnessError, NotFound
+from ..chat.attachments import Attachments
+from ..errors import HarnessError, InvalidArgs, NotFound
 from ..notify.notifier import feed_line
 from ..state.backlog import BacklogStore
 from ..state.ledger import CursorInvalid
@@ -454,8 +457,21 @@ def create_app(daemon):
     @app.post("/v1/chat", dependencies=secured)
     def chat(body: m.ChatRequest):
         _, turn = daemon.chats.send(body.project, body.message, body.session_id, body.model, body.run_id, body.screen,
-                                    body.about)
+                                    body.about, body.attachments, body.intent)
         return StreamingResponse(chat_frames(turn), media_type="text/event-stream")
+
+    @app.post("/v1/chat/proposals", response_model=m.ChatDecided, dependencies=secured)
+    def chat_decide(body: m.ChatDecision):
+        return daemon.chats.decide(body.project, body.session_id, body.proposal_id, body.action, body.args)
+
+    @app.post("/v1/projects/{slug}/attachments", response_model=m.AttachmentView, dependencies=secured)
+    def attach(slug: str, body: m.AttachmentUpload):
+        daemon.home.project(slug)
+        try:
+            data = base64.b64decode(body.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise InvalidArgs("data is not base64") from None
+        return Attachments(daemon.project_path(slug)).save(body.name, data)
 
     @app.post("/v1/chat/stop", response_model=m.ChatStopped, dependencies=secured)
     def chat_stop(body: m.ChatStop):

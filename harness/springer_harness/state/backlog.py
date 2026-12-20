@@ -24,9 +24,10 @@ LOOSE_EPIC = "E-BACKLOG"
 LOOSE_FEATURE = "F-STORIES"
 DEFERRED_FEATURE = "F-DEFERRED"
 POLISH_FEATURE = "F-POLISH"
-OWN_FEATURES = (BUG_FEATURE, DEFERRED_FEATURE, POLISH_FEATURE)  # items no artifact owns
+REQUEST_FEATURE = "F-REQUESTS"
+OWN_FEATURES = (BUG_FEATURE, DEFERRED_FEATURE, POLISH_FEATURE, REQUEST_FEATURE)  # items no artifact owns
 # A unit that names no story_ids still counts for a story its expected outcome names.
-STORY_ID = re.compile(r"\b(?:STORY|TASK|BUG)-[0-9]{4}-[0-9]+\b")
+STORY_ID = re.compile(r"\b(?:STORY|TASK|BUG|FEAT)-[0-9]{4}-[0-9]+\b")
 # An issue that opens with a backlog id, e.g. "DEFERRED-2:" or "STORY-2026-046 -".
 NAMED_STORY = re.compile(r"\s*([A-Z][A-Z0-9]*(?:-\d+)+)\b")
 # How many open items a burndown takes when the person names none.
@@ -191,15 +192,27 @@ class BacklogStore:
             return
         raise NotFound(f"no story {story_id}")
 
-    def add_bug(self, title, description, severity):
-        """A bug a person files on the board. The backlog exists from then on, so a
-        project with no PM artifact yet has somewhere to put it."""
+    def add_bug(self, title, description, severity, attachments=()):
+        """A bug a person files on the board or confirms in chat. The backlog exists from
+        then on, so a project with no PM artifact yet has somewhere to put it."""
         backlog = self.sync() or _empty()
         feature = _own_feature(backlog, BUG_EPIC, "Bugs", BUG_FEATURE, "Bugs")
         story_id = _allocate(backlog, "BUG")
         feature["stories"].append({"story_id": story_id, "title": title, "description": description,
                                    "severity": severity, "work_type": "bug", "wave": None, "unit_ids": [],
-                                   "pr": None, "depends_on": []})
+                                   "pr": None, "depends_on": [], **_attached(attachments)})
+        self.save(backlog)
+        return story_id
+
+    def add_story(self, title, description, attachments=()):
+        """A feature a person asks for in chat. It waits under Requests, above the MVP
+        line like a bug, so the next burndown builds it unless the person moves the line."""
+        backlog = self.sync() or _empty()
+        feature = _own_feature(backlog, LOOSE_EPIC, "Backlog", REQUEST_FEATURE, "Requests")
+        story_id = _allocate(backlog, "FEAT")
+        feature["stories"].append({"story_id": story_id, "title": title, "description": description,
+                                   "work_type": "feature", "wave": None, "unit_ids": [], "pr": None, "depends_on": [],
+                                   **_attached(attachments)})
         self.save(backlog)
         return story_id
 
@@ -363,6 +376,12 @@ def _built(units, unit_id, story_id, pinned):
     state = units.state(unit_id)
     named = unit_id in pinned or story_id in (units.spec(unit_id).get("story_ids") or ())
     return _merged(state) or (named and state["state"] == "done")
+
+
+def _attached(attachments):
+    """The files an item names, by path in the project, for the session that builds it."""
+    return {"attachments": [{"name": a["name"], "path": a["path"], "kind": a["kind"]} for a in attachments]} \
+        if attachments else {}
 
 
 def _empty():

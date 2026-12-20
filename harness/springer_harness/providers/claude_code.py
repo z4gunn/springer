@@ -380,6 +380,11 @@ class ClaudeCodeProvider:
             # The brief, the session directory, and the run artifacts live in the run
             # store in the main checkout, outside the worktree the session works in.
             command += ["--add-dir", str(Path(request.env["SPRINGER_PROJECT_DIR"]) / "runs" / request.env["SPRINGER_RUN_ID"])]
+            attached = Path(request.env["SPRINGER_PROJECT_DIR"]) / "runs" / "_attachments"
+            if attached.is_dir():
+                # Screenshots and logs a person attached to an item. Git ignores them, so
+                # they are only in the main checkout.
+                command += ["--add-dir", str(attached)]
         reference = reference_dir(request.cwd)
         if reference:
             # The reference implementation is the spec for parity, so a session reads it.

@@ -297,7 +297,8 @@ The catalog is the closed list of writes in v1, and `GET /v1/operations/catalog`
 | backlog.defer_feature | `feature_id` | Outside scope review | Tags the feature deferred. Its tasks stay in the graph |
 | backlog.restore_feature | `feature_id` | Outside scope review | Clears the deferred tag |
 | backlog.reorder | `story_id`, `position` | No | Reorders within a wave. A move that breaks a dependency returns illegal_transition |
-| backlog.add_bug | `title`, `description`, `severity` | No | Adds a bug to the backlog |
+| backlog.add_bug | `title`, `description`, `severity`, `attachments` | No | Adds a bug to the backlog. It needs a project and no run. `attachments` are ids from POST attachments, and the item records each file's path |
+| backlog.add_story | `title`, `description`, `attachments` | No | Adds a feature request to the backlog under Requests, above the MVP line, so the next burndown builds it. It needs a project and no run |
 | backlog.answer_unknown | `unknown_id`, `answer` | No | Records the answer |
 | backlog.close_story | `story_id`, `note` | No | Closes the story by hand with a `closed` record of source human. Its column is done from then on, whatever its units do |
 | backlog.reopen_story | `story_id` | No | Drops the closed record |
@@ -312,16 +313,22 @@ Slack is the first notification channel and a full control plane, under the acto
 
 ### Chat
 
-Chat is an agent that answers questions about a project. It can read the checkout the daemon works in and change nothing: its tools are Read, Grep, and Glob, it loads no settings file, hook, or MCP server, and files that hold secrets are denied. It proposes no operation yet. When it does, a `proposed_operation` frame will carry an operation request and its preview, and the client will confirm it with the flow above.
+Chat is an agent that answers questions about a project. It can read the checkout the daemon works in and change nothing itself: its tools are Read, Grep, and Glob, it loads no settings file, hook, or MCP server, and files that hold secrets are denied.
+
+It can propose two operations, `backlog.add_bug` and `backlog.add_story`. A proposal is written in the reply as a fenced `springer-proposal` block holding the operation and its args. The daemon takes the block out of the text, validates the args against the catalog, and saves a `proposal` entry with a `proposal_id` and a `state` of `open`. A block that names another operation or carries args the schema refuses is saved as a `notice` instead. The person's key decides: POST /v1/chat/proposals applies the operation as the `chat` actor, and the card the person read is its preview, so the key is the confirmation. Nothing is filed by the reply itself.
+
+A person can attach images (PNG, JPEG, GIF, WebP, up to 10 MB) and text files such as logs (up to 1 MB). They are kept in the project's `runs/_attachments/`, which the run store's ignore rules keep out of git, so a screenshot never reaches the repository. A message lists its attachments by id and path, and the agent reads them there. An item filed with attachments records their paths, and a session building it is given the folder and told the files in its brief.
 
 | Endpoint | Returns |
 |----------|---------|
-| POST /v1/chat | Sends `message` in `project` and streams the reply as SSE. A null `session_id` starts a conversation. `model` is haiku, sonnet, or opus, and stays with the conversation. `run_id`, `screen`, and `about` say what the person has in front of them |
+| POST /v1/chat | Sends `message` in `project` and streams the reply as SSE. A null `session_id` starts a conversation. `model` is haiku, sonnet, or opus, and stays with the conversation. `run_id`, `screen`, and `about` say what the person has in front of them. `attachments` lists attachment ids, and `intent` of bug or feature asks for a proposal |
 | POST /v1/chat/stop | Stops the reply being written in `session_id` and keeps what it said. `stopped` is false when there was none |
+| POST /v1/chat/proposals | Decides `proposal_id` in `session_id`: `apply` runs its operation, with `args` when the person edited the card, and `dismiss` files nothing. A proposal already decided returns illegal_transition |
+| POST /v1/projects/{slug}/attachments | Keeps a file sent as `name` and base64 `data`, and returns its `attachment_id`, `kind`, `bytes`, and `path`. A file chat cannot read returns invalid_args |
 | GET /v1/projects/{slug}/chats | Conversations, the last used first: `title`, `model`, `cost_usd`, `context_percent`, `busy` |
-| GET /v1/projects/{slug}/chats/{session_id} | One conversation with its `entries`: `you`, `chat` with the `commit` it read at, `tool`, and `notice` |
+| GET /v1/projects/{slug}/chats/{session_id} | One conversation with its `entries`: `you` with its `attachments`, `chat` with the `commit` it read at, `tool`, `notice`, and `proposal` with its `op`, `args`, `state`, and the `result` once applied |
 
-The frames are `session` with the conversation's summary, `text` with the next piece of the reply, `tool` with a `name` and what it looked at in `detail`, and `done` with the summary and a `status` of `answered`, `stopped`, or `failed`. The daemon saves a conversation as it goes, under `chat/<slug>/` in its home. A client that disconnects does not end the reply, and reads it from the conversation afterwards. A second message to a conversation that is still answering is refused with `illegal_transition`. The two chat writes are not operations, because they change no project state.
+The frames are `session` with the conversation's summary, `text` with the next piece of the reply, `tool` with a `name` and what it looked at in `detail`, and `done` with the summary and a `status` of `answered`, `stopped`, or `failed`. The daemon saves a conversation as it goes, under `chat/<slug>/` in its home. A client that disconnects does not end the reply, and reads it from the conversation afterwards. A second message to a conversation that is still answering is refused with `illegal_transition`. Sending, stopping, and attaching are not operations, because they change no project state. Applying a proposal is one.
 
 ## Design review surface
 
@@ -364,6 +371,8 @@ This section is used to check the contract against what the target README promis
 | Run | Design gate opens the browser | `design_session`, GET design-session |
 | Chat | Ask, and read the answer as it is written | POST /v1/chat, GET chats |
 | Chat | The input under every screen, opening the conversation when typed in | GET /v1/projects/{slug}/chats |
+| Chat | File a bug or a feature request from a card | POST /v1/chat/proposals, backlog.add_bug, backlog.add_story |
+| Chat | Attach a screenshot or a log | POST /v1/projects/{slug}/attachments, POST /v1/chat |
 | Chat | Stop a reply | POST /v1/chat/stop |
 | Chat | Earlier conversations | GET chats, GET one conversation |
 | All | Audit of applied operations | GET /v1/audit |

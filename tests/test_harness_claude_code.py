@@ -201,6 +201,13 @@ class ProviderTest(FakeBinCase):
         self.assertEqual(allow, ["Bash(python3 .claude/skills/spgr-run-harness/scripts/classify-failure.py:*)",
                                  "Bash(python3 .claude/skills/spgr-run-harness/scripts/receipt.py:*)", "Bash(npm:*)"])
 
+    def test_a_session_reads_the_files_a_person_attached_only_when_there_are_some(self):
+        target = str(self.root / "runs" / "_attachments")
+        self.assertNotIn(target, ClaudeCodeProvider(str(self.claude)).command(self.request()))
+        (self.root / "runs" / "_attachments").mkdir(parents=True)
+        args = ClaudeCodeProvider(str(self.claude)).command(self.request())
+        self.assertEqual(args[args.index(target) - 1], "--add-dir")
+
     def test_a_session_reads_the_brief_s_reference_and_never_writes_there(self):
         """A PM session in the reference run could not read the POC the brief names as the parity spec."""
         reference = Path(tempfile.mkdtemp())

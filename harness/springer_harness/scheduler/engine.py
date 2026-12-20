@@ -79,6 +79,25 @@ def criteria_note(project_path, story_ids):
             "names must exist and pass, even when the brief above does not repeat it.\n" + "\n".join(lines))
 
 
+def attachments_note(project_path, story_ids):
+    """The files a person attached to the unit's items, by absolute path. They sit in the
+    main checkout's runs/_attachments/, which git ignores, so a worktree does not have them."""
+    if not story_ids:
+        return ""
+    backlog = read_json(Path(project_path) / "runs" / "_backlog.json") or {}
+    lines = []
+    for epic in backlog.get("epics") or []:
+        for feature in epic.get("features") or []:
+            for story in feature.get("stories") or []:
+                if story.get("story_id") in story_ids:
+                    lines += [f"- {story['story_id']}: {Path(project_path) / a['path']} ({a.get('kind', 'file')})"
+                              for a in story.get("attachments") or []]
+    if not lines:
+        return ""
+    return ("\n\nFiles the person attached to show the problem. Read each one before you start, "
+            "and check your change against it.\n" + "\n".join(lines))
+
+
 GATE_TYPES = ("direction-review", "architecture-options-selection", "architecture-confirmation", "prd-approval",
               "design-direction-selection", "pr-merge", "security-compliance-flag", "scope-change", "discovery-go-no-go",
               "structure-confirmation", "scope-review", "taste-review", "production-release", "provisioning-required")
@@ -1511,7 +1530,8 @@ class RunEngine:
         tier = self._tier(unit_id, state)
         session_id = next_id("S", store.ids())
         brief = spec["brief"] + gating_note(self._gating(unit_id)) + \
-            criteria_note(self.project_path, spec.get("story_ids") or ())
+            criteria_note(self.project_path, spec.get("story_ids") or ()) + \
+            attachments_note(self.project_path, spec.get("story_ids") or ())
         notes = self._notes(unit_id)
         if notes:
             brief += "\n\n" + notes

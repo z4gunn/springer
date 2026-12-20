@@ -2,6 +2,7 @@
 meta-test fails when a catalog operation or a GET path has no test, so the contract
 cannot grow past its coverage. See Conformance in docs/harness/api-contract.md."""
 
+import base64
 import contextlib
 import io
 import json
@@ -30,6 +31,7 @@ if HAVE_API:
     from springer_harness.api.app import create_app
     from springer_harness.api.export import OPENAPI_PATH, current
     from springer_harness.api.operations import CATALOG
+    from springer_harness.state.backlog import BacklogStore
     from springer_harness.daemon import Daemon
     from springer_harness.providers.mock import MockProvider, MockSourceHost
     from springer_harness.providers.mock_scenario import demo_planner_factory, demo_script
@@ -850,6 +852,26 @@ class OperationCatalogTest(ApiCase):
         epics = self.get(self.run_path(run_id) + "/backlog")["epics"]
         self.assertEqual(epics[-1]["features"][0]["stories"][0]["title"], "It broke")
 
+    def test_backlog_add_story_and_attachments_need_no_run(self):
+        shot = self.client.post("/v1/projects/acme/attachments", json={
+            "name": "shot.png", "data": base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 16).decode()})
+        self.assertEqual(shot.status_code, 200, shot.text)
+        shot = shot.json()
+        self.assertEqual((shot["kind"], shot["name"]), ("png", "shot.png"))
+        for body, why in (({"name": "a.png", "data": "not base64!"}, "not base64"),
+                          ({"name": "a.zip", "data": base64.b64encode(b"PK\x03\x04").decode()}, "Chat takes images")):
+            refused = self.client.post("/v1/projects/acme/attachments", json=body)
+            self.assertEqual(refused.status_code, 400)
+            self.assertIn(why, refused.text)
+        bug = self.op("backlog.add_bug", {"title": "It broke", "attachments": [shot["attachment_id"]]})
+        story = self.op("backlog.add_story", {"title": "Export to PDF", "description": "For the accountant."})
+        self.op("backlog.add_bug", {"title": "x", "attachments": ["A-00000000"]}, expect=400)
+        backlog = BacklogStore(self.project_path)
+        found = {s["story_id"]: s for f in backlog.features(backlog.load()) for s in f["stories"]}
+        self.assertEqual(found[bug["result"]["story_id"]]["attachments"],
+                         [{"name": "shot.png", "path": shot["path"], "kind": "png"}])
+        self.assertEqual(found[story["result"]["story_id"]]["work_type"], "feature")
+
     def test_backlog_answer_unknown(self):
         run_id = self.run_started()
         self.op("backlog.answer_unknown", {"unknown_id": "UK-1", "answer": "EUR"}, run_id=run_id)
@@ -968,6 +990,7 @@ COVERAGE = {
     "backlog.defer_feature": "test_backlog_defer_and_restore_keep_the_feature_in_the_graph",
     "backlog.restore_feature": "test_backlog_defer_and_restore_keep_the_feature_in_the_graph",
     "backlog.reorder": "test_backlog_reorder_refuses_to_break_a_dependency", "backlog.add_bug": "test_backlog_add_bug",
+    "backlog.add_story": "test_backlog_add_story_and_attachments_need_no_run",
     "backlog.answer_unknown": "test_backlog_answer_unknown",
     "backlog.close_story": "test_backlog_close_and_reopen_a_story",
     "backlog.reopen_story": "test_backlog_close_and_reopen_a_story",
@@ -1071,6 +1094,18 @@ class ChatActorTest(ApiCase):
 
     def ops(self):
         return self.app.state.operations
+
+    def test_a_proposal_is_filed_or_dismissed_by_the_person(self):
+        block = "```springer-proposal\n" + json.dumps({"op": "backlog.add_bug", "args": {"title": "Typo"}}) + "\n```\n"
+        self.daemon.provider.replies = [[{"type": "message", "text": "Found it.\n" + block}]]
+        self.assertIn("event: done", self.client.post("/v1/chat", json={"project": "acme", "message": "file it"}).text)
+        session = self.get("/v1/projects/acme/chats")[0]["session_id"]
+        card = self.get(f"/v1/projects/acme/chats/{session}")["entries"][-1]
+        decide = {"project": "acme", "session_id": session, "proposal_id": card["proposal_id"], "action": "apply"}
+        filed = self.client.post("/v1/chat/proposals", json=decide).json()
+        self.assertEqual((filed["state"], filed["result"]["story_id"][:4]), ("applied", "BUG-"))
+        again = self.client.post("/v1/chat/proposals", json={**decide, "action": "dismiss"})
+        self.assertEqual(again.status_code, 409, again.text)
 
     def test_chat_cannot_set_a_secret(self):
         with self.assertRaises(Exception) as caught:

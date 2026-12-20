@@ -3,15 +3,24 @@ the conversation, which opens at the first character. A reply is shown as it is 
 daemon keeps the conversation, so this holds only what is on screen and the drafts not yet
 sent."""
 
+import asyncio
+import base64
 import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from pygments.token import Token
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.highlight import HighlightTheme, highlight
 from textual.message import Message
-from textual.widgets import Markdown, OptionList, Static, TextArea
+from textual.widgets import Input, Markdown, OptionList, Select, Static, TextArea
 from textual.widgets.markdown import MarkdownFence
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
@@ -25,6 +34,9 @@ COMMANDS = {
     "/help": "what chat can do, and its keys",
     "/new": "start a new conversation",
     "/sessions": "open an earlier conversation",
+    "/bug": "file a bug: describe it, and attach a screenshot",
+    "/feature": "request a feature",
+    "/attach": "attach a file by its path: an image, or text such as a log",
     "/model": "haiku, sonnet, or opus, for this conversation",
     "/stop": "stop the reply being written",
     "/quit": "leave springer",
@@ -32,12 +44,19 @@ COMMANDS = {
 QUIT_WORDS = {"q", "quit", "exit", "/q", "/quit", "/exit"}
 EMPTY = ("Ask about the code, the run, or the backlog. For example:\n\n"
          "  How does sign-in work here?\n  Why is the run waiting?\n  What is left above the MVP line?\n\n"
-         "Chat reads the project and changes nothing. /help lists the rest.")
-HELP = ("Chat answers from the project's files and the run's records. It cannot change a file, the backlog, or a run.\n\n"
+         "Chat reads the project. It files a bug or a feature request when you confirm its card,\n"
+         "and ctrl+v attaches a screenshot. /help lists the rest.")
+HELP = ("Chat answers from the project's files and the run's records. It files a bug or a feature request\n"
+        "when you confirm its card, and changes nothing else: not a file, a run, or a pull request.\n\n"
         + "\n".join(f"  {name:10} {what}" for name, what in COMMANDS.items())
-        + "\n\n  enter      send\n  ctrl+j     new line\n  ctrl+o     show or fold what was read\n"
+        + "\n\n  enter      send\n  ctrl+j     new line\n  ctrl+v     attach the image on the clipboard\n"
+          "             (dragging a file in, or pasting its path, attaches it too)\n"
+          "  backspace  on an empty input, removes the last attachment\n"
+          "  tab        to the card chat proposed, and back\n  ctrl+o     show or fold what was read\n"
           "  page up    scroll back, page down forward\n  esc        stop the reply, or leave chat when there is none")
 UNREAD = object()  # no project is named this, so the next load reads the conversation again
+CARD_TITLES = {"backlog.add_bug": "File a bug", "backlog.add_story": "Request a feature"}
+PROPOSAL_START = "```springer-proposal"
 PICTURED = 200  # the entries drawn when a conversation opens, newest kept
 VERBS = {"Read": ("read", "file"), "Grep": ("ran", "search"), "Glob": ("listed", "pattern")}
 
@@ -56,6 +75,52 @@ def tools_line(tools):
     return ", ".join(parts)
 
 
+def clipboard_image():
+    """The image on the clipboard as PNG bytes, or None. Terminals paste only text, so the
+    image is read from the system: osascript on macOS, wl-paste or xclip elsewhere."""
+    if sys.platform == "darwin":
+        done = subprocess.run(["osascript", "-e", "the clipboard as «class PNGf»"], capture_output=True, text=True,
+                              timeout=10)
+        found = re.search(r"«data PNGf([0-9A-Fa-f]+)»", done.stdout)
+        return bytes.fromhex(found.group(1)) if found else None
+    for command in (["wl-paste", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]):
+        if shutil.which(command[0]):
+            done = subprocess.run(command, capture_output=True, timeout=10)
+            if done.returncode == 0 and done.stdout.startswith(b"\x89PNG"):
+                return done.stdout
+    return None
+
+
+def pasted_files(text):
+    """The files a paste names, when it is nothing but paths: what a terminal pastes when a
+    file is dragged onto it (quoted, or with escaped spaces, or a file:// URL). None when
+    the paste is ordinary text."""
+    text = text.strip()
+    if not text or "\n" in text or len(text) > 4000:
+        return None
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    paths = []
+    for word in words:
+        if word.startswith("file://"):
+            word = unquote(urlparse(word).path)
+        path = Path(word).expanduser()
+        if not path.is_absolute() or not path.is_file():
+            return None
+        paths.append(path)
+    return paths or None
+
+
+def proposed_line(entry):
+    said = {"open": "waiting for you below", "applied": "filed", "dismissed": "dismissed"}[entry["state"]]
+    if entry.get("result"):
+        said = f"filed as {entry['result']['story_id']}"
+    return join(paint(f"proposed: {CARD_TITLES.get(entry['op'], entry['op']).lower()}, ", "dim"),
+                paint(entry["args"]["title"], "text"), paint(f"  ({said})", "dim"))
+
+
 class ChatInput(TextArea):
     """Enter sends and ctrl+j breaks the line. shift+enter breaks it too, in a terminal
     that tells the two apart."""
@@ -71,11 +136,18 @@ class ChatInput(TextArea):
         self.app.chat_focused()
 
     def on_blur(self):
-        self.placeholder = self.AWAY
+        try:
+            here = self.app.showing == "chat"
+        except NoMatches:
+            return  # the app is closing
+        self.placeholder = "tab to type" if here else self.AWAY
 
     async def _on_key(self, event):
         pane = self.screen.query_one(ChatPane)
-        act = {"ctrl+j": lambda: self.insert("\n"), "shift+enter": lambda: self.insert("\n")}
+        act = {"ctrl+j": lambda: self.insert("\n"), "shift+enter": lambda: self.insert("\n"),
+               "ctrl+v": pane.attach_clipboard}
+        if event.key == "backspace" and not self.text and pane.attached:
+            act["backspace"] = pane.detach_last
         if self.app.showing == "chat":
             act |= {"enter": lambda: self.post_message(self.Sent()), "escape": pane.action_leave, "tab": pane.complete,
                     "ctrl+o": pane.action_tools, "pageup": lambda: pane.scroll(-1), "pagedown": lambda: pane.scroll(1)}
@@ -89,12 +161,21 @@ class ChatInput(TextArea):
         event.prevent_default()
         act()
 
+    async def _on_paste(self, event):
+        files = pasted_files(event.text)
+        if files is None:
+            return  # TextArea's own handler, which Textual calls next, types it
+        event.stop()
+        event.prevent_default()
+        self.screen.query_one(ChatPane).attach_files(files)
+
 
 class ChatBar(Vertical):
     """The input, under every screen. The first character typed opens the conversation."""
 
     def compose(self) -> ComposeResult:
         yield Static("", id="chat-commands", markup=False)
+        yield Static("", id="chat-attached", markup=False)
         with Horizontal(id="prompt"):
             yield Static(paint("› ", "you", bold=True), id="prompt-mark")
             yield ChatInput(id="chat", highlight_cursor_line=False, placeholder=ChatInput.AWAY)
@@ -166,6 +247,95 @@ class ToolRow(Static):
         self.update(lines([head, *rows]))
 
 
+class ProposalCard(Static, can_focus=True):
+    """What chat proposes, waiting for the person's key. Its keys work only while it has
+    the cursor, so a y typed in a message never files anything."""
+
+    BINDINGS = [Binding("y", "apply", "file"), Binding("e", "edit", "edit"), Binding("n", "dismiss", "dismiss"),
+                Binding("escape", "back", "back", show=False), Binding("tab", "back", "back", show=False)]
+
+    def __init__(self, **kwargs):
+        super().__init__("", markup=False, **kwargs)
+        self.proposal, self.waiting = None, 0
+
+    def show(self, proposal, waiting):
+        self.proposal, self.waiting = proposal, waiting
+        self.display = proposal is not None
+        self._draw(self.has_focus)
+
+    def _draw(self, focused):
+        proposal = self.proposal
+        if proposal is None:
+            return
+        args = proposal["args"]
+        head = [paint(CARD_TITLES.get(proposal["op"], proposal["op"]), "you", bold=True)]
+        if args.get("severity"):
+            head.append(paint(f"  {args['severity']}", "text"))
+        if self.waiting > 1:
+            head.append(paint(f"  1 of {self.waiting}", "dim"))
+        body = [join(*head), paint(args["title"], "text", bold=True)]
+        description = args.get("description", "").strip().splitlines()
+        body += [paint(line, "stone") for line in description[:8]]
+        if len(description) > 8:
+            body.append(paint(f"… {len(description) - 8} more lines, e shows them", "dim"))
+        attached = self.screen.query_one(ChatPane).names(args.get("attachments") or [])
+        if attached:
+            body.append(paint("attaches " + ", ".join(attached), "dim"))
+        hint = keys(("y", "file it"), ("e", "edit"), ("n", "dismiss"), ("tab", "back to typing")) if focused \
+            else keys(("tab", "to this card"))
+        self.update(lines([*body, paint(""), hint]))
+
+    def on_focus(self):
+        self._draw(True)
+
+    def on_blur(self):
+        self._draw(False)
+
+    def action_apply(self):
+        self.screen.query_one(ChatPane).decide(self.proposal, "apply")
+
+    def action_dismiss(self):
+        self.screen.query_one(ChatPane).decide(self.proposal, "dismiss")
+
+    def action_edit(self):
+        pane = self.screen.query_one(ChatPane)
+        self.app.spawn(pane.edit(self.proposal))
+
+    def action_back(self):
+        self.screen.query_one(ChatPane).input.focus()
+
+
+class ProposalDialog(Dialog):
+    """A card's fields, to change before filing. Returns the args, or None."""
+
+    BINDINGS = [Binding("ctrl+s", "save", "file", priority=True), Binding("escape", "cancel", "cancel")]
+
+    def __init__(self, proposal):
+        super().__init__()
+        self.proposal = proposal
+
+    def compose(self) -> ComposeResult:
+        args = self.proposal["args"]
+        with Vertical(classes="dialog wide"):
+            yield Static(CARD_TITLES.get(self.proposal["op"], self.proposal["op"]), classes="dialog-title", markup=False)
+            yield Input(args["title"], id="card-title", placeholder="one specific sentence")
+            if "severity" in args:
+                yield Select([(s, s) for s in ("critical", "high", "medium", "low")], value=args["severity"],
+                             id="card-severity", allow_blank=False, compact=True)
+            yield TextArea(args.get("description", ""), id="dialog-editor")
+            yield Static(keys(("tab", "next field"), ("ctrl+s", "file it"), ("esc", "cancel")), classes="hint")
+
+    def action_save(self):
+        args = {**self.proposal["args"], "title": self.query_one("#card-title", Input).value.strip(),
+                "description": self.query_one("#dialog-editor", TextArea).text.strip()}
+        if "severity" in args:
+            args["severity"] = self.query_one("#card-severity", Select).value
+        if not args["title"]:
+            self.app.notify("Give it a title first.")
+            return
+        self.dismiss(args)
+
+
 class SessionsDialog(Dialog):
     """The project's conversations. Returns a session id, "" for a new one, or None."""
 
@@ -188,6 +358,7 @@ class SessionsDialog(Dialog):
 
 
 class ChatPane(Pane):
+    read_clipboard = staticmethod(clipboard_image)  # a test replaces it
     BINDINGS = [Binding("escape", "leave", "leave"), Binding("ctrl+o", "tools", "tools")]
 
     def __init__(self, **kwargs):
@@ -198,7 +369,10 @@ class ChatPane(Pane):
         self.about = None  # what was selected on the screen chat was opened from
         self.came_from = "projects"
         self.expanded = False
-        self.drafts = {}
+        self.drafts = {}  # (project, conversation): (text, attachments)
+        self.attached = []  # files attached to the message being written
+        self.known = {}  # attachment id: its name, for a card that names one
+        self.cards = []  # proposals waiting for the person's key
         self._send_on_load = False  # enter was pressed before the conversation was read
         self._drawn = 0  # entries on screen
         self._reply = None  # the worker following a reply
@@ -208,6 +382,7 @@ class ChatPane(Pane):
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="chat-log")
+        yield ProposalCard(id="chat-card")
         yield Static("", id="chat-needs-you", markup=False)
 
     @property
@@ -255,10 +430,13 @@ class ChatPane(Pane):
         self._forget()
         self.session, self.model = session, None
         await self.log_view.remove_children()
-        if not self.input.text:  # what was typed while this loaded stays
-            unsent = self.drafts.pop((self.project, None), "")  # typed before its conversation was known
-            self.input.text = self.drafts.pop(self._key(), "") or unsent
+        if not self.input.text and not self.attached:  # what was typed while this loaded stays
+            unsent = self.drafts.pop((self.project, None), None)  # typed before its conversation was known
+            text, self.attached = self.drafts.pop(self._key(), None) or unsent or ("", [])
+            self.input.text = text
             self.input.move_cursor(self.input.document.end)
+            self._show_attached()
+        self._show_cards([])
         if session:
             await self._refetch()
         else:
@@ -277,12 +455,13 @@ class ChatPane(Pane):
 
     def set_aside(self):
         """Keep what is typed for this conversation, and clear the input for another."""
-        if self.input.text.strip():
-            self.drafts[self._key()] = self.input.text
-        self.input.text = ""
+        if self.input.text.strip() or self.attached:
+            self.drafts[self._key()] = (self.input.text, self.attached)
+        self.input.text, self.attached = "", []
+        self._show_attached()
 
     def unsent(self):
-        return bool(self.input.text.strip() or self.drafts)
+        return bool(self.input.text.strip() or self.attached or self.drafts)
 
     def leave_project(self):
         """Another project is opening. Coming back before its conversation is read must
@@ -304,6 +483,8 @@ class ChatPane(Pane):
             return  # another conversation was opened meanwhile
         entries = view.pop("entries")
         self.session = view
+        for entry in entries:
+            self.known.update({a["attachment_id"]: a["name"] for a in entry.get("attachments") or []})
         first = self._drawn == 0
         if first and len(entries) > PICTURED:
             self._drawn = len(entries) - PICTURED
@@ -314,6 +495,11 @@ class ChatPane(Pane):
             self._live = self._live_tools = None
             self._live_text = ""
             await self._draw(fresh)
+        for entry in entries:  # a decision changes a line already drawn
+            if entry["kind"] == "proposal" and entry["state"] != "open":
+                for line in self.query(f"#proposed-{entry['proposal_id']}"):
+                    line.update(proposed_line(entry))
+        self._show_cards([e for e in entries if e["kind"] == "proposal" and e["state"] == "open"])
         self._status()
 
     async def _draw(self, entries):
@@ -329,7 +515,12 @@ class ChatPane(Pane):
                 break
             if entry["kind"] == "you":
                 about = [paint(f"\nabout {entry['about']}", "dim")] if entry.get("about") else []
-                rows.append(Row("you", Static(join(paint(entry["text"], "text"), *about), markup=False)))
+                files = [a["name"] for a in entry.get("attachments") or []]
+                files = [paint("\nattached " + ", ".join(files), "dim")] if files else []
+                rows.append(Row("you", Static(join(paint(entry["text"], "text"), *files, *about), markup=False)))
+            elif entry["kind"] == "proposal":
+                rows.append(Static(proposed_line(entry), classes="chat-tools", markup=False,
+                                   id=f"proposed-{entry['proposal_id']}"))
             elif entry["kind"] == "chat":
                 rows.append(Row("chat", Reply(entry["text"], open_links=False), "stone"))
                 if entry.get("commit"):
@@ -400,8 +591,98 @@ class ChatPane(Pane):
     def complete(self):
         matches = self._matches()
         if matches:
-            self.input.text = matches[0] + (" " if matches[0] == "/model" else "")
+            self.input.text = matches[0] + (" " if matches[0] in ("/model", "/bug", "/feature", "/attach") else "")
             self.input.move_cursor(self.input.document.end)
+        elif self.cards:
+            self.query_one(ProposalCard).focus()
+
+    # --- cards ---
+
+    def _show_cards(self, waiting):
+        self.cards = waiting
+        card = self.query_one(ProposalCard)
+        had = card.has_focus
+        card.show(waiting[0] if waiting else None, len(waiting))
+        # The card takes rows from the conversation or gives them back, so it is laid out again.
+        self.log_view.refresh(layout=True)
+        self.call_after_refresh(self.log_view.scroll_end, animate=False)
+        if not waiting:
+            if had:
+                self.input.focus()
+        elif self.app.showing == "chat" and not self.input.text.strip() and self.input.has_focus:
+            card.focus()  # the person is waiting on the reply, so its card takes the keys
+
+    def names(self, attachment_ids):
+        return [self.known.get(a, a) for a in attachment_ids]
+
+    def decide(self, proposal, action, args=None):
+        self.app.spawn(self._decide(proposal, action, args))
+
+    async def _decide(self, proposal, action, args=None):
+        session = self.session["session_id"]
+        decided = await self.client.post("/v1/chat/proposals", {
+            "project": self.project, "session_id": session, "proposal_id": proposal["proposal_id"], "action": action,
+            "args": args})
+        if decided["state"] == "applied":
+            self.app.notify(f"Filed {decided['result']['story_id']}.")
+            self.app.mark_dirty()
+        if self.session and self.session["session_id"] == session:
+            await self._refetch()
+
+    async def edit(self, proposal):
+        args = await self.app.push_screen_wait(ProposalDialog(proposal))
+        if args is not None:
+            await self._decide(proposal, "apply", args)
+        else:
+            self.query_one(ProposalCard).focus()
+
+    # --- attachments ---
+
+    def _show_attached(self):
+        line = self.screen.query_one("#chat-attached", Static)
+        line.display = bool(self.attached)
+        if self.attached:
+            line.update(join(paint("attached  ", "dim"), paint("  ·  ".join(a["name"] for a in self.attached), "text"),
+                             paint("    backspace on an empty input removes the last", "dim")))
+
+    def attach_clipboard(self):
+        self.app.spawn(self._add_clipboard())
+
+    async def _add_clipboard(self):
+        data = await asyncio.to_thread(self.read_clipboard)
+        if not data:
+            self.app.notify("There is no image on the clipboard. Copy a screenshot first, or paste a file's path.")
+            return
+        await self._add_file(f"clipboard-{len(self.attached) + 1}.png", data)
+
+    def attach_files(self, paths):
+        self.app.spawn(self._add_files(paths))
+
+    async def _add_files(self, paths):
+        for path in paths:
+            try:
+                data = await asyncio.to_thread(Path(path).read_bytes)
+            except OSError as exc:
+                self.app.notify(f"Could not read {path}: {exc.strerror}", severity="error")
+                continue
+            await self._add_file(Path(path).name, data)
+
+    async def _add_file(self, name, data):
+        if not self.app.project:
+            self.app.notify("Open a project first.")
+            return
+        record = await self.client.post(f"/v1/projects/{self.app.project}/attachments",
+                                        {"name": name, "data": base64.b64encode(data).decode()})
+        self.attached.append(record)
+        self.known[record["attachment_id"]] = record["name"]
+        self._show_attached()
+        if self.app.showing != "chat":
+            self.app.open_chat()
+        self.input.focus()
+
+    def detach_last(self):
+        self.attached.pop()
+        self._show_attached()
 
     def typed(self):
         self._send_on_load = False
@@ -428,7 +709,14 @@ class ChatPane(Pane):
             self._send_on_load = True  # it goes to the conversation being read
             return
         command = text.split()[0]
-        if re.fullmatch(r"/[a-z]+", command) and "\n" not in text:
+        intent = {"/bug": "bug", "/feature": "feature"}.get(command)
+        if intent and len(text.split()) > 1 and self.project and not self.busy:
+            self.input.text = ""
+            self._reply = self.app.spawn(self._send(text[len(command):].strip(), intent))
+        elif command == "/attach" and "\n" not in text:
+            self.input.text = ""
+            self.app.spawn(self._add_named(text[len(command):].strip()))
+        elif re.fullmatch(r"/[a-z]+", command) and "\n" not in text:
             self.input.text = ""
             self.app.spawn(self._command(command, text.split()[1:]))
         elif not self.project:
@@ -457,6 +745,9 @@ class ChatPane(Pane):
                 found = await self.client.get(f"/v1/projects/{self.project}/chats") if picked else []
                 await self._open(next((s for s in found if s["session_id"] == picked), None))
             self.focus_main()
+        elif command in ("/bug", "/feature"):
+            what = "what is wrong, and where" if command == "/bug" else "what you want, and who it is for"
+            await self._note(f"Write {what} after {command}. ctrl+v attaches a screenshot first.")
         elif command == "/model":
             if args and args[0].lower() in TIERS:
                 self.model = args[0].lower()
@@ -469,22 +760,33 @@ class ChatPane(Pane):
         else:
             await self._note(f"There is no {command}. /help lists the commands.")
 
+    async def _add_named(self, text):
+        paths = pasted_files(text) if text else None
+        if not paths:
+            await self._note("Name a file after /attach, such as /attach ~/Desktop/shot.png. Dragging the file in works too.")
+            return
+        await self._add_files(paths)
+
     async def _stop(self):
         if self.session and self.busy:
             await self.client.post("/v1/chat/stop", {"project": self.project, "session_id": self.session["session_id"]})
         elif self.busy:
             self.app.notify("The reply is only starting. Try again in a moment.")
 
-    async def _send(self, text):
+    async def _send(self, text, intent=None):
         """Send a message and follow the reply as it is written. When it ends, what the
         daemon saved replaces what was drawn live."""
         about, self.about = self.about, None
+        attached, self.attached = self.attached, []
+        self._show_attached()
         for note in self.query(".chat-note"):
             await note.remove()
-        await self._mount(Row("you", Static(paint(text, "text"), markup=False), classes="live"))
+        files = [paint("\nattached " + ", ".join(a["name"] for a in attached), "dim")] if attached else []
+        await self._mount(Row("you", Static(join(paint(text, "text"), *files), markup=False), classes="live"))
         self.log_view.scroll_end(animate=False)
         body = {"project": self.project, "message": text, "session_id": self.session and self.session["session_id"],
-                "model": self.model, "run_id": self.app.run_id, "screen": self.came_from, "about": about}
+                "model": self.model, "run_id": self.app.run_id, "screen": self.came_from, "about": about,
+                "attachments": [a["attachment_id"] for a in attached], "intent": intent}
         self._status()
         sent = False
         try:
@@ -497,9 +799,11 @@ class ChatPane(Pane):
                 elif name == "tool":
                     await self._live_tool(data)
         except (ApiError, ConnectionLost):
-            if not sent:  # nothing was asked, so the words go back to the input
+            if not sent:  # nothing was asked, so the words and the files go back to the input
                 self.about = about
-                self.input.text = self.input.text or text
+                self.input.text = self.input.text or (f"/{intent} {text}" if intent else text)
+                self.attached = self.attached or attached
+                self._show_attached()
                 for live in self.query(".live"):
                     await live.remove()
             raise
@@ -517,7 +821,9 @@ class ChatPane(Pane):
         self._live_text += text
         view = self.log_view
         at_end = view.max_scroll_y - view.scroll_y <= 2
-        await self._live.update(self._live_text)
+        # A proposal is written as a block the daemon turns into a card, so it is not shown as text.
+        shown, proposing, _ = self._live_text.partition(PROPOSAL_START)
+        await self._live.update(shown.rstrip() + ("\n\nWriting a card for you to confirm…" if proposing else ""))
         if at_end:
             view.scroll_end(animate=False)
 
