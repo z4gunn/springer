@@ -394,6 +394,11 @@ class ClaudeCodeProvider:
         env.update({k: str(v) for k, v in request.env.items()})
         return env
 
+    def converse(self, cwd, message, system, model, resume=None):
+        """One turn of a chat conversation, read only. See claude_chat.py."""
+        from .claude_chat import ClaudeConversation
+        return ClaudeConversation(self.binary, cwd, message, system, model, resume, self._record)
+
     def spawn(self, request):
         Path(request.session_dir).mkdir(parents=True, exist_ok=True)
         return ClaudeSession(request, self.command(request), self.environment(request), self._record)

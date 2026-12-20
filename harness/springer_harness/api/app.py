@@ -27,6 +27,7 @@ API_VERSION = "v1"
 HARNESS_VERSION = "0.0.0"
 LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
 SSE_POLL_SECONDS = 0.2
+CHAT_POLL_SECONDS = 0.05  # a reply is read as it is written
 HEARTBEAT_SECONDS = 15
 DESIGN_CODE_SECONDS = 60
 DESIGN_COOKIE_SECONDS = 8 * 3600
@@ -435,13 +436,38 @@ def create_app(daemon):
     def apply_operation(body: m.OperationRequest):
         return operations.apply(body.op_id, body.type, body.project, body.run_id, body.args, body.confirm_token, "tui")
 
-    async def chat_frames(session_id):
-        yield _frame("text", {"session_id": session_id, "text": "The chat agent is not built yet."})
-        yield _frame("done", {"session_id": session_id})
+    # --- chat ---
+
+    async def chat_frames(turn):
+        """Every frame of a reply from its start. A reader that leaves does not end it."""
+        sent = 0
+        while True:
+            over = turn.over  # read before the frames, so the last one is never missed
+            while sent < len(turn.frames):
+                name, data = turn.frames[sent]
+                sent += 1
+                yield _frame(name, data)
+            if over:
+                return
+            await asyncio.sleep(CHAT_POLL_SECONDS)
 
     @app.post("/v1/chat", dependencies=secured)
     def chat(body: m.ChatRequest):
-        return StreamingResponse(chat_frames(body.session_id or secrets.token_urlsafe(8)), media_type="text/event-stream")
+        _, turn = daemon.chats.send(body.project, body.message, body.session_id, body.model, body.run_id, body.screen,
+                                    body.about)
+        return StreamingResponse(chat_frames(turn), media_type="text/event-stream")
+
+    @app.post("/v1/chat/stop", response_model=m.ChatStopped, dependencies=secured)
+    def chat_stop(body: m.ChatStop):
+        return {"stopped": daemon.chats.stop(body.project, body.session_id)}
+
+    @app.get("/v1/projects/{slug}/chats", response_model=list[m.ChatSummary], dependencies=secured)
+    def chats(slug: str):
+        return daemon.chats.list(slug)
+
+    @app.get("/v1/projects/{slug}/chats/{session_id}", response_model=m.ChatView, dependencies=secured)
+    def chat_view(slug: str, session_id: str):
+        return daemon.chats.get(slug, session_id)
 
     # --- design review surface ---
 

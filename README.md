@@ -217,7 +217,7 @@ The editable install runs the harness from your checkout, so `git pull` updates 
 
 ### Start your first project
 
-Run `springer` from any directory. It starts the daemon when none is running and opens the TUI.
+Run `springer` from any directory. It starts the daemon when none is running and opens the TUI. Press `/` on any screen to ask about the code, the run, or the backlog. Chat reads the project and changes nothing.
 
 | Key | Pane | What you do there |
 |-----|------|-------------------|

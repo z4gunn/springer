@@ -12,6 +12,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from .chat.chats import Chats
 from . import cleanup, risk_rules
 from .common import artifact_header, iso, read_json, write_json, write_text
 from .errors import IllegalTransition, InvalidArgs, NotFound
@@ -155,6 +156,7 @@ class Daemon:
         self.config = None  # set when onboarded
         self.degradations = []  # what doctor found missing, shown in the TUI
         self.reconciler = Reconciler(self)
+        self.chats = Chats(self)
         self.announcements = []  # lines for the person's channel, drained by the notifier
 
     # --- projects and runs ---
@@ -764,6 +766,7 @@ class Daemon:
         write_json(self.home.root / RESTART_FILE, {"resume": paused, "by": actor})
         while self.sessions_running() and not self._stop.is_set():
             self._stop.wait(poll)
+        self.chats.stop_all()
         self.restart_process()
 
     def resume_after_restart(self):
@@ -799,6 +802,7 @@ class Daemon:
 
     def stop(self):
         self._stop.set()
+        self.chats.stop_all()
 
     def state(self):
         record = self.window.read()

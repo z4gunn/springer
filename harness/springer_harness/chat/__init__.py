@@ -1,1 +1,1 @@
-"""The typed-operation agent over the API."""
+"""The read-only chat agent and the conversations it keeps."""

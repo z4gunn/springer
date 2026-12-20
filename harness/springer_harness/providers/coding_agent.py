@@ -64,6 +64,10 @@ class CodingAgentProvider(Protocol):
 
     def spawn(self, request: SpawnRequest) -> SessionHandle: ...
 
+    def converse(self, cwd, message, system, model, resume=None):
+        """One turn of a read-only chat. Returns an object with events() and kill(), see
+        claude_chat.py. A provider with no such method has no chat."""
+
     def usage_signal(self) -> dict | None:
         """{"used_fraction", "resets_at"}, or None when the provider exposes none."""
 
