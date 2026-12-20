@@ -1,4 +1,4 @@
-"""The Springer TUI: four screens and a chat line over the daemon API."""
+"""The Springer TUI: five screens over the daemon API."""
 
 import asyncio
 import calendar
@@ -10,8 +10,9 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical
-from textual.widgets import ContentSwitcher, Input, Static
+from textual.widgets import ContentSwitcher, DataTable, Static
 
+from .chat import ChatBar, ChatPane
 from .client import ApiError, ConnectionLost, run_path
 from .dialogs import ConfirmDialog
 from .panes import BacklogPane, BriefPane, ProjectsPane, RunPane
@@ -23,7 +24,6 @@ BUSY_AFTER_SECONDS = 1.0
 RETRY_SECONDS = 1
 LOST = "Lost the daemon. What you see may be stale. Retrying."
 QUIET_EVENTS = {"heartbeat"}
-QUIT_WORDS = {"q", "quit", "exit"}
 
 
 class SpringerApp(App):
@@ -42,13 +42,39 @@ class SpringerApp(App):
     .title { height: auto; padding: 0 2; }
     .section { height: 1; padding: 0 2; margin-top: 1; }
     .hint { height: auto; padding: 0 2; }
-    #chat-log { height: auto; max-height: 4; padding: 0 2; display: none; }
-    #chat-log.shown { display: block; }
-    #footer { dock: bottom; height: 3; }
-    #prompt { height: 2; border-top: solid %(border)s; padding: 0 2; margin: 0 2 0 0; }
+    #chat-log { height: 1fr; padding: 0 2; scrollbar-size-vertical: 1; scrollbar-color: %(border)s;
+                scrollbar-color-hover: %(dim)s; scrollbar-color-active: %(dim)s; scrollbar-background: $background; }
+    .chat-row { height: auto; margin-bottom: 1; }
+    .chat-who { width: 6; height: 1; }
+    .chat-row > Static, .chat-tools, .chat-note { height: auto; }
+    .chat-row > Static { width: 1fr; }
+    .chat-row > .chat-who { width: 6; }
+    .chat-tools { margin: 0 0 1 6; }
+    .chat-note { margin-bottom: 1; }
+    .chat-row Markdown { width: 1fr; padding: 0; margin: 0; background: $background; }
+    .chat-row Markdown MarkdownBlock > .code_inline { background: %(card)s; color: %(text)s; }
+    .chat-row Markdown > MarkdownBlock:last-child { margin-bottom: 0; }
+    .chat-row MarkdownHeader { color: %(text)s; background: $background; text-style: bold; content-align: left top; margin: 0 0 1 0; }
+    .chat-row MarkdownBullet { color: %(dim)s; }
+    .chat-row MarkdownFence { background: %(card)s; margin: 0 0 1 0; }
+    .chat-row MarkdownFence > Label { padding: 0 1; }
+    .chat-row MarkdownBlockQuote { background: $background; border-left: outer %(border)s; }
+    .chat-row MarkdownTableContent > .header { color: %(dim)s; }
+    .chat-row MarkdownTableContent > .markdown-table--header { color: %(dim)s; }
+    #chat-needs-you { height: 1; padding: 0 2; display: none; }
+    #chat-commands { height: auto; padding: 0 4; display: none; }
+    #chat-bar { height: auto; }
+    #prompt { height: auto; border-top: solid %(border)s; border-bottom: solid %(border)s; padding: 0 2; }
     #prompt-mark { width: 2; height: 1; }
-    #chat { height: 1; width: 1fr; border: none; padding: 0; background: $background; }
+    #chat { height: auto; min-height: 1; width: 1fr; border: none; padding: 0; background: $background;
+            scrollbar-size-vertical: 1; scrollbar-color: %(border)s; scrollbar-background: $background; }
     #chat:focus { border: none; background: $background; background-tint: transparent; }
+    #chat-status { height: 1; padding: 0 2; margin-bottom: 1; display: none; }
+    #chat-facts { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    #chat-keys { width: auto; height: 1; margin-left: 2; }
+    #chat-bar.open #chat-status { display: block; }
+    #sessions-list { height: auto; max-height: 20; border: none; background: %(card)s; }
+    #footer { dock: bottom; height: 1; }
     #statusline { height: 1; padding: 0 2; }
     DataTable { height: auto; max-height: 1fr; background: $background; margin: 0 1; }
     DataTable:focus { background-tint: transparent; }
@@ -88,7 +114,7 @@ class SpringerApp(App):
     #recommendation { height: auto; padding: 0 2; }
     #critique { height: auto; max-height: 8; padding: 0 2; margin-top: 1; }
     ConfirmDialog, FormDialog, TextDialog, EditDialog, FlowDialog, FieldsDialog, FactsDialog, SettingsDialog, AdoptDialog, StartDialog,
-    RunsDialog { align: center middle; background: $background 60%%; }
+    RunsDialog, SessionsDialog { align: center middle; background: $background 60%%; }
     .dialog { width: 70; height: auto; max-height: 80%%; background: %(card)s; border-left: thick %(you_bar)s; padding: 1 2; }
     .dialog.wide { width: 90%%; height: 80%%; }
     .dialog-title { text-style: bold; color: %(text)s; margin-bottom: 1; }
@@ -120,7 +146,7 @@ class SpringerApp(App):
     """ % C
     BINDINGS = [Binding("p", "show('projects')", "projects"), Binding("b", "show('brief')", "brief"),
                 Binding("k", "show('backlog')", "backlog"), Binding("r", "show('run')", "run"),
-                Binding("slash", "chat", "chat"), Binding("q", "quit", "quit"),
+                Binding("slash", "chat", "chat"), Binding("q", "ask_quit", "quit"),
                 Binding("ctrl+c", "quit", "quit", priority=True)]
 
     def __init__(self, client, open_url=webbrowser.open):
@@ -134,6 +160,7 @@ class SpringerApp(App):
         self._refreshing = False
         self._run_watch = None
         self._idle = 0.0
+        self._main_screen = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="topbar"):
@@ -151,11 +178,9 @@ class SpringerApp(App):
             yield BriefPane(id="brief-pane")
             yield BacklogPane(id="backlog-pane")
             yield RunPane(id="run-pane")
-        yield Static("", id="chat-log", markup=False)
+            yield ChatPane(id="chat-pane")
+        yield ChatBar(id="chat-bar")
         with Vertical(id="footer"):
-            with Horizontal(id="prompt"):
-                yield Static(paint("› ", "you", bold=True), id="prompt-mark")
-                yield Input(placeholder="ask anything, or type quit", id="chat")
             yield Static("", id="statusline", markup=False)
 
     def on_mount(self):
@@ -166,6 +191,10 @@ class SpringerApp(App):
         self.set_interval(REFRESH_SECONDS, self._tick)
         self.run_worker(self._watch("/v1/events"), name="daemon-stream")
         self.main.query_one("#projects").focus()
+
+    def on_resize(self, event):
+        for bar in self._main_screen.query(ChatBar) if self._main_screen else ():
+            bar.cap(event.size.height)
 
     @property
     def main(self):
@@ -196,16 +225,53 @@ class SpringerApp(App):
         switcher = self.main.query_one("#panes", ContentSwitcher)
         return self.main.query_one(f"#{name}-pane") if name else self.main.query_one(f"#{switcher.current}")
 
+    @property
+    def showing(self):
+        return self.main.query_one("#panes", ContentSwitcher).current.removesuffix("-pane")
+
     def show(self, name):
         self.main.query_one("#panes", ContentSwitcher).current = f"{name}-pane"
+        self.main.query_one("#chat-bar").set_class(name == "chat", "open")
         self._pane(name).focus_main()
         self.mark_dirty()
+
+    def action_ask_quit(self):
+        """q is one key, beside the keys that change screens, so it asks. ctrl+c and quit
+        typed in chat are meant, and leave at once."""
+        self.spawn(self._ask_quit())
+
+    async def _ask_quit(self):
+        says = ["The daemon keeps running, so a run in progress carries on."]
+        if self._pane("brief").unsaved():
+            says.append("The text you have not saved in the brief is lost.")
+        if self._pane("chat").unsent():
+            says.append("The message you have not sent in chat is lost.")
+        if await self.push_screen_wait(ConfirmDialog({"summary": "Quit Springer?", "consequences": says})):
+            self.exit()
 
     def action_show(self, name):
         self.show(name)
 
     def action_chat(self):
-        self.main.query_one("#chat", Input).focus()
+        """Put the cursor in the input. The screen stays until something is typed."""
+        self._pane("chat").focus_main()
+
+    def chat_focused(self):
+        """From the projects list, chat is about the highlighted project. It is opened before
+        anything is typed, so a draft for the last project does not go to this one."""
+        if self.showing == "projects":
+            slug = self._pane().table_key(self.main.query_one("#projects", DataTable))
+            if slug and slug != self.project:
+                self._enter_project(slug)
+                self.spawn(self.open_project(slug, show=False))
+
+    def open_chat(self):
+        """The conversation, with what was selected on the screen it was opened from."""
+        self._pane("chat").opened_from(self.showing, self._pane().selection())
+        self.show("chat")
+
+    def leave_input(self):
+        self._pane().focus_main()
 
     def select_run(self, run_id):
         self.run_id = run_id
@@ -220,14 +286,21 @@ class SpringerApp(App):
             path = run_path(self.project, run_id) + "/events"
             self._run_watch = self.run_worker(self._watch(path, resume=True), name="run-stream")
 
-    async def open_project(self, slug):
-        self.project = slug
+    def _enter_project(self, slug):
+        if slug != self.project:
+            self._pane("chat").leave_project()
+            self.project = slug
+            self.select_run(None)
+
+    async def open_project(self, slug, show=True):
+        self._enter_project(slug)
         project = await self.client.get(f"/v1/projects/{slug}")
         run = project["active_run"]
         runs = await self.client.get(f"/v1/projects/{slug}/runs")
         run_id = run["run_id"] if run else (runs[0]["run_id"] if runs else None)
         self.select_run(run_id)
-        self.show("run" if run_id else "brief")
+        if show:
+            self.show("run" if run_id else "brief")
 
     async def open_design(self):
         session = await self.client.get(f"/v1/projects/{self.project}/design-session")
@@ -314,10 +387,11 @@ class SpringerApp(App):
                        chip("resets", time.strftime("%H:%M", time.localtime(resets)))]
         where = " · ".join(x for x in (self.project, self.run_id) if x)
         self.main.query_one("#where", Static).update(paint(where, "dim"))
-        current = self.main.query_one("#panes", ContentSwitcher).current.removesuffix("-pane")
+        current = self.showing
         tabs = []
-        for key, name in (("p", "projects"), ("b", "brief"), ("k", "backlog"), ("r", "run"), ("q", "quit")):
-            tabs += [paint(f"{key} ", "dim"), paint(f"{name}   ", "text" if name == current else "dim", bold=name == current)]
+        for key, name in (("p", "projects"), ("b", "brief"), ("k", "backlog"), ("r", "run"), ("/", "chat"), ("q", "quit")):
+            tabs += [paint("  " if tabs else "")]
+            tabs += [paint(f"{key} ", "dim"), paint(name, "text" if name == current else "dim", bold=name == current)]
         progress = paint("")
         if self.run_id and self.project:
             path = run_path(self.project, self.run_id)
@@ -382,26 +456,3 @@ class SpringerApp(App):
                 await asyncio.sleep(RETRY_SECONDS)
             except NoMatches:
                 return  # the screen is closing under this stream
-
-    # --- chat line ---
-
-    def on_input_submitted(self, event):
-        if event.input.id != "chat" or not event.value.strip():
-            return
-        message = event.value
-        event.input.value = ""
-        if message.strip().lower().lstrip("/") in QUIT_WORDS:
-            self.exit()
-            return
-        self.run_worker(self._chat(message))
-
-    async def _chat(self, message):
-        log = self.main.query_one("#chat-log", Static)
-        log.add_class("shown")
-        try:
-            async for name, data, _ in self.client.stream("/v1/chat", method="POST",
-                                                          json={"message": message, "project": self.project}):
-                if name == "text":
-                    log.update(data["text"])
-        except ConnectionLost:
-            self._set_connected(False)

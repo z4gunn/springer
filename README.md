@@ -217,7 +217,7 @@ The editable install runs the harness from your checkout, so `git pull` updates 
 
 ### Start your first project
 
-Run `springer` from any directory. It starts the daemon when none is running and opens the TUI.
+Run `springer` from any directory. It starts the daemon when none is running and opens the TUI. The chat input sits under every screen. Press `/` to put the cursor in it and ask about the code, the run, or the backlog, and the conversation opens at the first character. `esc` goes back. Chat reads the project and changes nothing.
 
 | Key | Pane | What you do there |
 |-----|------|-------------------|
@@ -226,6 +226,8 @@ Run `springer` from any directory. It starts the daemon when none is running and
 | `k` | Backlog | The epic, feature, and story tree the run works through. `+` files a bug, `d` defers an item, `o` opens its pull request |
 | `r` | Run | Units in flight, what each one costs, and the open gates. A gate is answered here with a number key |
 | `/` | Chat | Ask about the run in plain words |
+
+`q` asks before it quits. The daemon keeps running without the TUI.
 
 A new project gets its own repository with the runtime installed in it. Adopting shows everything it would add before it writes, never replaces a file the repository already has, and defaults the project to the `polish` lane because the product already exists.
 

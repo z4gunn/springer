@@ -383,7 +383,7 @@ springer             opens the TUI
 
 springer onboard is one guided flow: coding agent provider and auth, source host, backlog projection, notification channels and optional tools, then the daemon is installed and started. springer configure <area> changes one section later. springer doctor validates and repairs.
 
-The TUI has four screens and a chat line.
+The TUI has five screens: projects, backlog, brief, run, and chat.
 
 Projects: a list with status. New, open, archive.
 
@@ -393,7 +393,7 @@ Brief: where the human spends their time. A structured editor for goals, persona
 
 Run: phase, dependency graph, in-flight units with context percent and cost, open gates as cards with the recommended option first and the consequences stated, the L1 digest as a feed, interventions (cancel and re-dispatch at a higher tier on the unit row, pause on the run). A design gate opens the browser on the daemon's localhost page for the mockups and comps, because a terminal cannot show them.
 
-The chat line on every screen is an agent over typed operations on the daemon API, with a confirm step for anything that changes config or scope and an audit log. It cannot do anything a click cannot.
+Chat: one input sits under every screen. / or a click puts the cursor in it, the first character opens the conversation over the whole screen with what was selected, and esc goes back. The input grows with its lines, wrapped ones included, to two fifths of the terminal. It takes the cursor only when asked, because the other screens use single letters as keys. Today the agent answers questions from the project's files and the run's records, and is read only. Next it proposes typed operations on the daemon API, each shown as a card the person confirms, with an audit log. It cannot do anything a click cannot, and it never writes code or opens a pull request itself: a fix it is asked for is a polish run, so it meets the same Check and review.
 
 Gate notifications go to channels with numbered options. Replying with a number answers the gate. Anything that needs a diff or a mockup links to the TUI or the localhost page.
 
@@ -446,7 +446,7 @@ springer-harness/
     retrieval/    FTS5 index, corpus builders, brief assembly
     api/          FastAPI, runs, units, gates, events (SSE), interventions, static docs/design
     tui/          Textual app: projects, brief, backlog, run, chat line
-    chat/         typed-operation agent over the API
+    chat/         the read-only chat agent and its conversations
     notify/       notifier loop, digest, Slack channel over Socket Mode, springer notifications
   cli: springer onboard | springer | configure | doctor | notifications
 ```

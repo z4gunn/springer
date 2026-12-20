@@ -176,7 +176,14 @@ class ReadsTest(ApiCase):
         engine.units.save({**state, "pr": {"number": 7, "branch": "b", "base": "main"}})
         self.tick()
         session = engine.units.state(unit)["sessions"][0]
+        chat = self.client.post("/v1/chat", json={"project": "acme", "message": "hello"})
+        self.assertIn("event: done", chat.text)
+        chat_id = self.get("/v1/projects/acme/chats")[0]["session_id"]
+        self.assertEqual(self.client.post("/v1/chat/stop", json={"project": "acme", "session_id": chat_id}).json(),
+                         {"stopped": False})
         reads = {
+            "/v1/projects/{slug}/chats": "/v1/projects/acme/chats",
+            "/v1/projects/{slug}/chats/{session_id}": f"/v1/projects/acme/chats/{chat_id}",
             "/v1/health": "/v1/health", "/v1/daemon": "/v1/daemon", "/v1/usage": "/v1/usage",
             "/v1/operations/catalog": "/v1/operations/catalog", "/v1/audit": "/v1/audit",
             "/v1/projects": "/v1/projects", "/v1/projects/{slug}": "/v1/projects/acme",
@@ -1085,13 +1092,6 @@ class ChatActorTest(ApiCase):
             self.ops().apply(op_id(), "gate.answer", "acme", run_id, args, first["confirm_token"], "chat")
         self.assertEqual(caught.exception.code, "not_allowed_for_actor")
         self.assertIsNone(self.daemon.engine("acme", run_id).gates.get(gate_id)["content"]["response"])
-
-    def test_chat_stub_says_it_is_not_built_and_proposes_nothing(self):
-        response = self.client.post("/v1/chat", json={"message": "defer billing"})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("not built", response.text)
-        self.assertIn("event: done", response.text)
-        self.assertNotIn("proposed_operation", response.text)
 
 
 class ContractDriftTest(ApiCase):

@@ -1,4 +1,4 @@
-"""The four screens. Each pane fetches through the client and renders. Nothing here
+"""Every screen but chat. Each pane fetches through the client and renders. Nothing here
 holds state a refetch would not rebuild, so a pane cannot drift from the daemon."""
 
 import calendar
@@ -136,6 +136,10 @@ class Pane(Vertical):
 
     async def load(self):
         raise NotImplementedError
+
+    def selection(self):
+        """What is selected here, in a few words, for a question asked about it in chat."""
+        return None
 
     def focus_main(self):
         if self.focus_id:
@@ -297,6 +301,9 @@ class BriefPane(Pane):
             yield Static("", id="facts", markup=False)
         yield Static("", id="critique", markup=False)
         yield Static("", id="brief-keys", classes="hint")
+
+    def unsaved(self):
+        return bool(self.brief) and self._dirty()
 
     def _dirty(self):
         return self.section is not None and self.query_one("#editor", TextArea).text != self.loaded_body
@@ -839,6 +846,12 @@ class BacklogPane(Pane):
             self.folded ^= {feature}
             self.app.mark_dirty()
 
+    def selection(self):
+        story_id, feature_id = self._selected("story"), self._selected("feature")
+        found = [f"{s['story_id']} {s['title']}" for s in self._stories() if s["story_id"] == story_id] \
+            or [f"{f['feature_id']} {f['title']}" for f in self._features() if f["feature_id"] == feature_id]
+        return found[0][:300] if found else None
+
     def _story_feature(self):
         """The feature a selected story sits in, so a key works from any row beneath it."""
         story = self._selected("story")
@@ -1152,6 +1165,11 @@ class RunPane(Pane):
         limit = max(60, self.size.width - 8) * PROMPT_LINES
         flat = " ".join(prompt.split())
         return (flat, False) if len(flat) <= limit else (flat[:limit - 1].rstrip() + "…", True)
+
+    def selection(self):
+        """The gate in front of the person, else the unit under the cursor."""
+        gate = self._gate()
+        return f"gate {gate['checkpoint_id']}" if gate else self._unit_row()[0]
 
     def _gate(self):
         return self.open_gates[self.selected_gate] if self.open_gates else None

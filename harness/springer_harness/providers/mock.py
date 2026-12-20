@@ -4,6 +4,7 @@ slot behind the daemon, so nothing above this module knows it is a mock."""
 
 import itertools
 import json
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,6 +103,28 @@ class MockSession:
         self._killed = True
 
 
+class MockConversation:
+    """A chat turn that plays back a script of events. {"type": "wait"} holds the reply
+    open until it is stopped, so a test can act while it is being written."""
+
+    def __init__(self, script, resume):
+        self.script, self.resume, self.killed = script, resume, threading.Event()
+
+    def events(self):
+        yield {"type": "started", "conversation": self.resume or "mock-conversation"}
+        for event in self.script:
+            if event["type"] == "wait":
+                self.killed.wait(30)
+            if self.killed.is_set():
+                yield {"type": "result", "error": "killed", "lost": False, "cost": 0}
+                return
+            yield event
+        yield {"type": "result", "error": None, "lost": False, "cost": 0.01}
+
+    def kill(self):
+        self.killed.set()
+
+
 class MockProvider:
     """script maps a unit's agent or id to its attempts in order. The last attempt
     repeats, so a one-entry script is a unit that always does the same thing."""
@@ -113,6 +136,14 @@ class MockProvider:
         self.default = default or Attempt()
         self.signals = list(signals or [])
         self.spawned = []
+        self.replies = []  # scripts for the next chat turns, then the canned one
+        self.conversed = []
+
+    def converse(self, cwd, message, system, model, resume=None):
+        self.conversed.append({"cwd": cwd, "message": message, "system": system, "model": model, "resume": resume})
+        said = "This is the mock coding agent, so it has read nothing. Run springer onboard to chat about your project."
+        script = self.replies.pop(0) if self.replies else [{"type": "text", "text": said}, {"type": "message", "text": said}]
+        return MockConversation(script, resume)
 
     def spawn(self, request):
         attempts = self.script.get(request.unit_id) or self.script.get(request.agent) or [self.default]

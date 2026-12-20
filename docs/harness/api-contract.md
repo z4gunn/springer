@@ -312,7 +312,16 @@ Slack is the first notification channel and a full control plane, under the acto
 
 ### Chat
 
-The chat line is exposed as one endpoint, which is a stub until the chat agent is built. `POST /v1/chat` takes `{"session_id": null, "project": "acme", "message": "..."}` and streams SSE frames of `text` and `proposed_operation`, closing with `done`. A `proposed_operation` frame carries an operation request and its preview, and the client confirms it with the flow above. At step 4 the stub answers that the chat agent is not built and proposes nothing.
+Chat is an agent that answers questions about a project. It can read the checkout the daemon works in and change nothing: its tools are Read, Grep, and Glob, it loads no settings file, hook, or MCP server, and files that hold secrets are denied. It proposes no operation yet. When it does, a `proposed_operation` frame will carry an operation request and its preview, and the client will confirm it with the flow above.
+
+| Endpoint | Returns |
+|----------|---------|
+| POST /v1/chat | Sends `message` in `project` and streams the reply as SSE. A null `session_id` starts a conversation. `model` is haiku, sonnet, or opus, and stays with the conversation. `run_id`, `screen`, and `about` say what the person has in front of them |
+| POST /v1/chat/stop | Stops the reply being written in `session_id` and keeps what it said. `stopped` is false when there was none |
+| GET /v1/projects/{slug}/chats | Conversations, the last used first: `title`, `model`, `cost_usd`, `context_percent`, `busy` |
+| GET /v1/projects/{slug}/chats/{session_id} | One conversation with its `entries`: `you`, `chat` with the `commit` it read at, `tool`, and `notice` |
+
+The frames are `session` with the conversation's summary, `text` with the next piece of the reply, `tool` with a `name` and what it looked at in `detail`, and `done` with the summary and a `status` of `answered`, `stopped`, or `failed`. The daemon saves a conversation as it goes, under `chat/<slug>/` in its home. A client that disconnects does not end the reply, and reads it from the conversation afterwards. A second message to a conversation that is still answering is refused with `illegal_transition`. The two chat writes are not operations, because they change no project state.
 
 ## Design review surface
 
@@ -353,7 +362,10 @@ This section is used to check the contract against what the target README promis
 | Run | Cancel, re-dispatch, pause | unit.cancel, unit.redispatch, run.pause, run.resume, run.cancel |
 | Run | Waiting on usage window, list-price spend | `waiting_on`, GET /v1/usage, GET {run}/metrics |
 | Run | Design gate opens the browser | `design_session`, GET design-session |
-| All | Chat line | POST /v1/chat, catalog |
+| Chat | Ask, and read the answer as it is written | POST /v1/chat, GET chats |
+| Chat | The input under every screen, opening the conversation when typed in | GET /v1/projects/{slug}/chats |
+| Chat | Stop a reply | POST /v1/chat/stop |
+| Chat | Earlier conversations | GET chats, GET one conversation |
 | All | Audit of applied operations | GET /v1/audit |
 
 ## Changes made elsewhere

@@ -42,6 +42,7 @@ if HAVE_TUI:
     from test_harness_adopt import build_instance
     from textual.widgets import Select
 
+WAIT = object()
 GOOD = {"Problem": "Freelancers lose track of invoices.", "Users": "- Fran: a freelancer",
         "Core flows": "### Send an invoice\nWho: Fran\nTrigger: The work is done.\n1. Write it\nOutcome: Sent.\nCritical: yes\n",
         "Non-goals": "None yet.", "Success criteria": "One invoice sent."}
@@ -636,15 +637,16 @@ class BriefScreenTest(TuiCase):
             await self.until(pilot, lambda: any("discovery" in r for r in self.daemon.run_ids("acme")))
 
     async def test_interview(self):
-        """The chat agent is not built, so the line answers that, and the editor keeps
-        room for a proposal beside the human's text."""
+        """The interview is not built, so chat opened from the brief only answers, and the
+        editor keeps room for a proposal beside the human's text."""
         async with self.app.run_test(size=self.SIZE) as pilot:
             await self.open_acme(pilot)
             await self.see(pilot, "✓ Problem")
             self.assertTrue(self.app.query("#proposal"))
             await pilot.press("slash")
             await pilot.press(*"who is it for", "enter")
-            await self.see(pilot, "The chat agent is not built yet.")
+            await self.see(pilot, "This is the mock coding agent")
+            self.assertIn('"screen": "brief"', self.daemon.provider.conversed[0]["message"])
 
     async def test_start_run(self):
         async with self.app.run_test(size=self.SIZE) as pilot:
@@ -1122,14 +1124,194 @@ class AllScreensTest(TuiCase):
             await self.see(pilot, "nothing changed", timeout=12)
             self.assertTrue(self.app.is_running)
 
-    async def test_chat_line(self):
+    async def chat(self, pilot):
+        await self.see(pilot, "Acme")
+        await pilot.press("slash", "enter")
+        await self.see(pilot, "Ask about the code, the run, or the backlog.")
+        self.assertTrue(self.app.query_one("#chat", TextArea).has_focus)
+
+    def replies(self, *scripts):
+        """Each script is a reply: a tuple is a lookup, a string a passage, WAIT holds it open."""
+        self.daemon.provider.replies = [[event for part in script for event in (
+            [{"type": "wait"}] if part is WAIT else
+            [{"type": "tool", "name": part[0], "detail": part[1]}] if isinstance(part, tuple) else
+            [{"type": "text", "text": part}, {"type": "message", "text": part}])] for script in scripts]
+
+    async def test_chat(self):
+        """The whole screen is the conversation, and the input grows with what is typed."""
+        self.replies([("Grep", "exportRows"), ("Read", "src/a.ts"), ("Read", "src/b.ts"),
+                      "It stops at the first page (`src/a.ts:48`).\n\n- one\n- two"], ["Yes."])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"why does export", "ctrl+j", *"drop rows")
+            await self.until(pilot, lambda: self.app.query_one("#chat").size.height == 2)
+            await pilot.press("enter")
+            screen = await self.see(pilot, 'searched "exportRows", read 2 files', "It stops at the first page (src/a.ts:48).",
+                                    "• two", "read at", "cost [$0.01]")
+            self.assertEqual(screen.count("why does export"), 1, "the question is not repeated under the input")
+            self.assertNotIn("src/b.ts", screen, "what was read is folded")
+            self.assertEqual(self.app.query_one("#chat", TextArea).text, "")
+            await pilot.press("ctrl+o")
+            await self.see(pilot, "src/b.ts")
+            await pilot.press(*"sure", "enter")
+            await self.see(pilot, "Yes.", "It stops at the first page")
+            self.assertEqual([c["resume"] for c in self.daemon.provider.conversed], [None, "mock-conversation"])
+            self.assertEqual(len(self.app.query(".live")), 0)
+
+    async def test_the_input_is_under_every_screen_and_typing_opens_the_conversation(self):
+        self.start_run()
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.open_acme(pilot)
+            box = self.app.query_one("#chat", TextArea)
+            for key, name in (("p", "projects"), ("b", "brief"), ("k", "backlog"), ("r", "run")):
+                with self.subTest(name):
+                    await pilot.press(key)
+                    await self.see(pilot, "/ to ask about this project")
+                    await pilot.press("slash")
+                    await self.see(pilot, "Ask about this project. / for commands.")
+                    self.assertEqual((self.app.showing, box.has_focus), (name, True), "the screen stays until something is typed")
+                    await pilot.press("escape")
+                    self.assertEqual((self.app.showing, box.has_focus), (name, False))
+                    await pilot.press("slash", "w")
+                    await self.until(pilot, lambda: self.app.showing == "chat")
+                    self.assertEqual((box.text, box.has_focus), ("w", True), "the character that opened it is kept")
+                    await pilot.press("backspace", "escape")
+                    await self.until(pilot, lambda: self.app.showing == name)
+
+    async def test_the_input_grows_with_wrapped_lines_and_shrinks_back(self):
+        async with self.app.run_test(size=(60, 40)) as pilot:
+            await self.chat(pilot)
+            box = self.app.query_one("#chat", TextArea)
+            await pilot.press(*("word " * 25))
+            await self.until(pilot, lambda: box.size.height == 3)
+            self.assertEqual(box.scroll_offset.y, 0, "the first line is still in view")
+            box.text = "line\n" * 60
+            await self.until(pilot, lambda: box.size.height == 16)
+            self.assertGreater(self.app.query_one("#chat-log").size.height, 5, "the conversation keeps room")
+            await pilot.resize_terminal(60, 30)
+            await self.until(pilot, lambda: box.size.height == 12)
+            box.text = ""
+            await self.until(pilot, lambda: box.size.height == 1)
+
+    async def test_enter_before_the_conversation_is_read_sends_to_it(self):
+        self.replies(["First answer."], ["Second answer."])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"one", "enter")
+            await self.see(pilot, "First answer.", "read at")
+        self.app = SpringerApp(self.client, open_url=self.opened.append)
         async with self.app.run_test(size=self.SIZE) as pilot:
             await self.see(pilot, "Acme")
-            await pilot.press("slash")
-            self.assertTrue(self.app.query_one("#chat", Input).has_focus)
-            await pilot.press(*"pause", "enter")
-            await self.see(pilot, "The chat agent is not built yet.")
-            self.assertEqual(self.app.query_one("#chat", Input).value, "")
+            await pilot.press("slash", *"two", "enter")
+            await self.see(pilot, "First answer.", "Second answer.")
+            self.assertEqual([c["resume"] for c in self.daemon.provider.conversed], [None, "mock-conversation"])
+
+    async def test_a_draft_stays_with_its_project(self):
+        other = git_project(self.root / "beta")
+        self.daemon.home.save_project("beta", {"slug": "beta", "name": "Beta", "path": str(other), "archived": False,
+                                               "runtime_version": "abc"})
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.see(pilot, "Acme", "Beta")
+            box = self.app.query_one("#chat", TextArea)
+            await pilot.press("slash", *"for acme")
+            await self.see(pilot, "Ask about the code, the run, or the backlog.")
+            await pilot.press("escape", "down", "slash")
+            await self.until(pilot, lambda: self.app.project == "beta")
+            self.assertEqual(box.text, "")
+            await pilot.press("enter")
+            await self.see(pilot, "Ask about the code, the run, or the backlog.")
+            await pilot.press("escape", "up", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "acme" and box.text == "for acme")
+
+            # There and back before the other project's conversation is read at all.
+            await self.until(pilot, lambda: not self.app._refreshing)
+            self.app._refreshing = True  # no refresh starts
+            await pilot.press("escape", "down", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "beta")
+            await pilot.press("escape", "up", "slash", "enter")
+            await self.until(pilot, lambda: self.app.project == "acme")
+            self.assertEqual(box.text, "")
+            self.app._refreshing = False
+            await self.until(pilot, lambda: box.text == "for acme")
+
+    async def test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from(self):
+        self.replies(["First answer."], ["Second answer."])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"one", "enter")
+            await self.see(pilot, "First answer.", "read at")
+            await pilot.press(*"/new", "enter")
+            await self.see(pilot, "Ask about the code, the run, or the backlog.")
+            await pilot.press(*"two", "enter")
+            await self.see(pilot, "Second answer.", "read at")
+            await pilot.press(*"half a thought", "escape")
+            await self.see(pilot, "PROFILE")
+            self.assertIn("half a thought", self.text(), "a draft stays in the input on every screen")
+            await pilot.press("slash", "enter")
+            await self.see(pilot, "Second answer.", "half a thought")
+            self.app.query_one("#chat", TextArea).text = ""
+            await pilot.press(*"/sessions", "enter")
+            await self.see(pilot, "Conversations", "new conversation")
+            await pilot.press("down", "down", "enter")
+            await self.see(pilot, "First answer.")
+            self.assertNotIn("Second answer.", self.text())
+        self.app = SpringerApp(self.client, open_url=self.opened.append)
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.see(pilot, "Acme")
+            await pilot.press("slash", "enter")
+            await self.see(pilot, "Second answer.")
+
+    async def test_esc_stops_a_reply_and_keeps_what_it_said(self):
+        self.replies(["Reading the export.", WAIT, "never said"])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"go", "enter")
+            await self.see(pilot, "Reading the export.", "esc stop")
+            await pilot.press(*"wait for me", "enter")
+            await self.see(pilot, "Still answering.", "wait for me")
+            await pilot.press("escape")
+            await self.see(pilot, "Reading the export.", "Stopped.", "esc leave")
+            self.assertNotIn("never said", self.text())
+
+    async def test_a_message_the_daemon_never_took_goes_back_to_the_input(self):
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            self.server.should_exit = self.server.force_exit = True
+            await asyncio.to_thread(self.thread.join, 5)
+            await pilot.press(*"hello there", "enter")
+            await self.until(pilot, lambda: self.app.query_one("#chat", TextArea).text == "hello there", timeout=12)
+            self.assertTrue(self.app.is_running)
+
+    async def test_chat_commands(self):
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"/m")
+            await self.see(pilot, "haiku, sonnet, or opus")
+            await pilot.press("tab", *"opus", "enter")
+            await self.see(pilot, "The next reply uses opus.")
+            await pilot.press(*"/nope", "enter")
+            await self.see(pilot, "There is no /nope.")
+            await pilot.press(*"/help", "enter")
+            await self.see(pilot, "ctrl+j     new line")
+            await pilot.press(*"hi", "enter")
+            await self.see(pilot, "This is the mock coding agent")
+            self.assertEqual([c["model"] for c in self.daemon.provider.conversed], ["opus"], "no command reached the agent")
+
+    async def test_chat_takes_what_is_selected_and_shows_what_needs_you(self):
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            run_id = await self.run_screen(pilot)
+            for _ in range(60):
+                await self.tick()
+                if any(not g["content"]["digest"] for g in self.daemon.engine("acme", run_id).gates.open_gates()):
+                    break
+            await self.see(pilot, "G-0001")
+            await pilot.press("slash", "enter")
+            await self.see(pilot, "G-0001 needs you", "about [gate G-0001]")
+            await pilot.press(*"what is this", "enter")
+            await self.see(pilot, "This is the mock coding agent")
+            message = self.daemon.provider.conversed[0]["message"]
+            self.assertIn('"selected": "gate G-0001"', message)
+            self.assertIn(f'"run_id": "{run_id}"', message)
 
     async def test_quit_is_shown_and_works_from_the_key_and_the_prompt(self):
         for how in ("key", "quit", "exit", "/quit", "EXIT"):
@@ -1139,9 +1321,35 @@ class AllScreensTest(TuiCase):
                     await self.see(pilot, "q quit")
                     if how == "key":
                         await pilot.press("q")
+                        await self.dialog(pilot, ConfirmDialog)
+                        await self.see(pilot, "Quit Springer?", "a run in progress carries on")
+                        self.assertNotIn("is lost", self.text())
+                        await pilot.press("n")
+                        await self.until(pilot, lambda: not isinstance(self.app.screen, ConfirmDialog))
+                        self.assertFalse(self.app._exit)
+                        await pilot.press("q")
+                        await self.dialog(pilot, ConfirmDialog)
+                        await pilot.press("y")
                     else:
-                        await pilot.press("slash", *how, "enter")
+                        await self.chat(pilot)
+                        await pilot.press(*how, "enter")
                     await self.until(pilot, lambda: self.app._exit)
+
+    async def test_quit_says_what_is_not_saved(self):
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.open_acme(pilot)
+            await self.see(pilot, "✓ Problem")
+            await pilot.press("slash", *"half a thought")
+            await self.until(pilot, lambda: self.app.showing == "chat")
+            await pilot.press("escape")
+            self.app.query_one("#editor", TextArea).text = "not saved yet"
+            await pilot.press("q")
+            await self.see(pilot, "Quit Springer?", "not saved in the brief", "not sent in chat")
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(self.app.screen, ConfirmDialog))
+            self.assertEqual(self.app.query_one("#chat", TextArea).text, "half a thought")
+            await pilot.press("ctrl+c")
+            await self.until(pilot, lambda: self.app._exit)
 
     async def test_an_80_column_terminal_keeps_the_whole_header(self):
         run_id = self.start_run()
@@ -1153,17 +1361,19 @@ class AllScreensTest(TuiCase):
     async def test_typing_a_sentence_with_quit_in_it_does_not_quit(self):
         async with self.app.run_test(size=self.SIZE) as pilot:
             await self.see(pilot, "Acme")
-            await pilot.press("slash", *"why did it quit", "enter")
-            await self.see(pilot, "The chat agent is not built yet.")
+            await self.chat(pilot)
+            await pilot.press(*"why did it quit", "enter")
+            await self.see(pilot, "This is the mock coding agent")
             self.assertFalse(self.app._exit)
 
-    async def test_typing_in_the_chat_line_does_not_switch_screens(self):
+    async def test_typing_in_chat_does_not_switch_screens(self):
         async with self.app.run_test(size=self.SIZE) as pilot:
             await self.see(pilot, "Acme")
-            await pilot.press("slash", *"brk")
+            await self.chat(pilot)
+            await pilot.press(*"brk")
             await pilot.pause(0.1)
-            self.assertEqual(self.app.query_one("#chat", Input).value, "brk")
-            self.assertIn("NAME", self.text())
+            self.assertEqual(self.app.query_one("#chat", TextArea).text, "brk")
+            self.assertIn("Ask about the code", self.text())
 
     async def test_audit_of_applied_operations(self):
         async with self.app.run_test(size=self.SIZE) as pilot:
@@ -1270,7 +1480,12 @@ COVERAGE = {
     ("Run", "Cancel, re-dispatch, pause"): (RunScreenTest, "test_cancel_redispatch_pause"),
     ("Run", "Waiting on usage window, list-price spend"): (RunScreenTest, "test_waiting_on_usage_window_and_list_price_spend"),
     ("Run", "Design gate opens the browser"): (RunScreenTest, "test_design_gate_opens_the_browser"),
-    ("All", "Chat line"): (AllScreensTest, "test_chat_line"),
+    ("Chat", "Ask, and read the answer as it is written"): (AllScreensTest, "test_chat"),
+    ("Chat", "The input under every screen, opening the conversation when typed in"):
+        (AllScreensTest, "test_the_input_is_under_every_screen_and_typing_opens_the_conversation"),
+    ("Chat", "Stop a reply"): (AllScreensTest, "test_esc_stops_a_reply_and_keeps_what_it_said"),
+    ("Chat", "Earlier conversations"):
+        (AllScreensTest, "test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from"),
     ("All", "Audit of applied operations"): (AllScreensTest, "test_audit_of_applied_operations"),
 }
 
@@ -1373,7 +1588,7 @@ class AcceptanceListTest(unittest.TestCase):
 
     def test_the_tui_reaches_the_daemon_only_through_the_api(self):
         """Contract rule 5, and what lets the real provider slot in with no TUI change."""
-        allowed = {"client", "dialogs", "items", "panes", "theme"}
+        allowed = {"chat", "client", "dialogs", "items", "panes", "theme"}
         for path in sorted((REPO / "harness" / "springer_harness" / "tui").glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node, ast.ImportFrom) and node.level:

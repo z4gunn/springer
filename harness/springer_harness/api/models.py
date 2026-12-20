@@ -3,7 +3,7 @@ served in that shape and only named here, because the schema already owns it."""
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Open(BaseModel):
@@ -181,6 +181,35 @@ class CatalogEntry(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    session_id: str | None = None
-    project: str | None = None
-    message: str
+    session_id: str | None = None  # a new conversation when absent
+    project: str
+    message: str = Field(min_length=1, max_length=20000)
+    model: Literal["haiku", "sonnet", "opus"] | None = None  # the conversation's own when absent
+    run_id: str | None = None  # the run on screen, else the active one
+    screen: str | None = Field(default=None, max_length=40)
+    about: str | None = Field(default=None, max_length=300)  # what is selected there
+
+
+class ChatStop(BaseModel):
+    project: str
+    session_id: str
+
+
+class ChatStopped(BaseModel):
+    stopped: bool  # false when nothing was being written
+
+
+class ChatSummary(BaseModel):
+    session_id: str
+    project: str
+    title: str
+    model: str
+    created_at: str
+    updated_at: str
+    cost_usd: float
+    context_percent: float
+    busy: bool
+
+
+class ChatView(ChatSummary):
+    entries: list[dict]

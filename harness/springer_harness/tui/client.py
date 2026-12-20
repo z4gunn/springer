@@ -63,6 +63,9 @@ class ApiClient:
         params = {k: v for k, v in params.items() if v is not None}
         return (await self._request("GET", route, params=params)).json()
 
+    async def post(self, route, body):
+        return (await self._request("POST", route, json=body)).json()
+
     async def get_text(self, path):
         return (await self._request("GET", path)).text
 
