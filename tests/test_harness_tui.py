@@ -1591,7 +1591,7 @@ COVERAGE = {
         (AllScreensTest, "test_the_input_is_under_every_screen_and_typing_opens_the_conversation"),
     ("Chat", "File a bug or a feature request from a card"):
         (AllScreensTest, "test_chat_proposes_a_bug_and_only_a_key_on_its_card_files_it"),
-    ("Chat", "Start a fix from a card, queued behind a run in progress, and hear its PR"):
+    ("Chat", "Start a fix from a card, queued behind a run in progress, and hear its PR. Drop a queued one"):
         (AllScreensTest, "test_a_fix_card_queues_behind_the_run_in_progress_and_says_when_it_starts"),
     ("Chat", "Attach a screenshot or a log"):
         (AllScreensTest, "test_a_screenshot_or_a_log_is_attached_and_goes_with_the_message"),

@@ -57,8 +57,10 @@ HELP = ("Chat answers from the project's files and the run's records. When you c
           "  tab        to the card chat proposed, and back\n  ctrl+o     show or fold what was read\n"
           "  page up    scroll back, page down forward\n  esc        stop the reply, or leave chat when there is none")
 UNREAD = object()  # no project is named this, so the next load reads the conversation again
-CARD_TITLES = {"backlog.add_bug": "File a bug", "backlog.add_story": "Request a feature", "run.fix": "Start a fix"}
-CARD_VERBS = {"backlog.add_bug": "file it", "backlog.add_story": "file it", "run.fix": "start it"}
+CARD_TITLES = {"backlog.add_bug": "File a bug", "backlog.add_story": "Request a feature", "run.fix": "Start a fix",
+               "run.drop_fix": "Take a fix out of the queue"}
+CARD_VERBS = {"backlog.add_bug": "file it", "backlog.add_story": "file it", "run.fix": "start it",
+              "run.drop_fix": "drop it"}
 PROPOSAL_START = "```springer-proposal"
 PICTURED = 200  # the entries drawn when a conversation opens, newest kept
 VERBS = {"Read": ("read", "file"), "Grep": ("ran", "search"), "Glob": ("listed", "pattern")}
@@ -122,6 +124,8 @@ def card_title(args):
         return args["title"]
     if args.get("story_ids"):
         return ", ".join(args["story_ids"])
+    if args.get("fix_id"):
+        return args["fix_id"]
     issue = next((line.strip() for line in (args.get("issue") or "").splitlines() if line.strip()), "")
     return issue if len(issue) <= 80 else issue[:80] + "…"
 
@@ -132,7 +136,8 @@ def proposed_line(entry):
     if result.get("story_id"):
         said = f"filed as {result['story_id']}"
     elif result.get("fix_id"):
-        said = f"started {result['run_id']}" if result.get("run_id") else "queued"
+        said = {"dropped": "dropped"}.get(result.get("state")) or \
+            (f"started {result['run_id']}" if result.get("run_id") else "queued")
     return join(paint(f"proposed: {CARD_TITLES.get(entry['op'], entry['op']).lower()}, ", "dim"),
                 paint(card_title(entry["args"]), "text"), paint(f"  ({said})", "dim"))
 
@@ -298,6 +303,10 @@ class ProposalCard(Static, can_focus=True):
             body.append(paint(f"waits for {running} to end, then a polish run writes it and opens a PR" if running
                               else "a polish run writes it and opens a PR", "dim"))
             description = (args.get("issue") or "").strip().splitlines()
+        elif proposal["op"] == "run.drop_fix":
+            body = [join(*head), paint(args["fix_id"], "text", bold=True),
+                    paint("it never starts. A fix already started is a run: cancel it on the run screen (r)", "dim")]
+            description = []
         else:
             body = [join(*head), paint(args["title"], "text", bold=True)]
             description = args.get("description", "").strip().splitlines()
@@ -326,6 +335,9 @@ class ProposalCard(Static, can_focus=True):
 
     def action_edit(self):
         pane = self.screen.query_one(ChatPane)
+        if self.proposal["op"] == "run.drop_fix":
+            self.app.notify("There is nothing to edit: y drops it, n keeps it.")
+            return
         self.app.spawn(pane.edit(self.proposal))
 
     def action_back(self):
@@ -691,6 +703,8 @@ class ChatPane(Pane):
             result = decided["result"]
             if result.get("story_id"):
                 self.app.notify(f"Filed {result['story_id']}.")
+            elif result.get("state") == "dropped":
+                self.app.notify(f"Dropped {result['fix_id']}.")
             elif result.get("run_id"):
                 self.app.notify(f"Started {result['run_id']}.")
             else:

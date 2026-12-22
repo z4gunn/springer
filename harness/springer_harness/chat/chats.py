@@ -29,7 +29,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 FINISHED = ("done", "cancelled")
 STORY_LIMIT = 40
 RECAP_ENTRIES = 12
-PROPOSABLE = ("backlog.add_bug", "backlog.add_story", "run.fix")
+PROPOSABLE = ("backlog.add_bug", "backlog.add_story", "run.fix", "run.drop_fix")
 PROPOSAL = re.compile(r"```springer-proposal[ \t]*\n(.*?)\n```[ \t]*\n?", re.S)
 UNFINISHED = re.compile(r"```springer-proposal.*\Z", re.S)  # a reply stopped inside one
 SHOWN_PROPOSALS = 6
@@ -69,6 +69,8 @@ Propose with one fenced block per item, after your text:
   person's words followed by what you found (files as path:line), never both. Prefer the
   ids when the items are filed. A run already in progress makes the fix wait in the
   queue, and the card says so.
+- run.drop_fix: takes a queued fix out of the queue, by its fix_id from fixes. Propose it
+  only when the person asks. A started fix is a run, cancelled on the run screen.
 - attachments lists the ids of attached files that show the problem, such as A-1f2e3d4c.
 - Propose only when the person asks to file something, or agrees when you offer.
   Never propose an item already open in the backlog: name it instead. Propose run.fix only
@@ -348,6 +350,8 @@ class Chats:
             self._add(slug, session_id, "decided", proposal_id=proposal_id, state="applied", args=raw, result=result)
             if proposal["op"] == "run.fix":
                 self.daemon.fixes.follow(slug, result["fix_id"], session_id)  # it says where the fix is
+            elif proposal["op"] == "run.drop_fix":
+                self._add(slug, session_id, "notice", text=f"Took {result['fix_id']} out of the queue.")
             else:
                 what = "bug" if proposal["op"] == "backlog.add_bug" else "feature request"
                 self._add(slug, session_id, "notice", text=f"Filed {what} {result['story_id']}: {raw['title']}")
@@ -395,9 +399,10 @@ class Chats:
             mine = self.proposals(slug, session_id)[-SHOWN_PROPOSALS:]
             state["your_proposals"] = [{"proposal_id": p["proposal_id"], "op": p["op"],
                                         "title": p["args"].get("title") or _clip(p["args"].get("issue"), 100)
-                                        or ", ".join(p["args"].get("story_ids") or ()),
-                                        "state": p["state"], **({"story_id": p["result"]["story_id"]}
-                                                                if p.get("result") else {})} for p in mine] or None
+                                        or ", ".join(p["args"].get("story_ids") or ()) or p["args"].get("fix_id"),
+                                        "state": p["state"],
+                                        **{k: v for k, v in (p.get("result") or {}).items()
+                                           if k in ("story_id", "fix_id", "run_id") and v}} for p in mine] or None
         block = json.dumps({k: v for k, v in state.items() if v is not None}, indent=1).replace("</", "<\\/")
         return f"<springer_state>\n{block}\n</springer_state>", commit
 

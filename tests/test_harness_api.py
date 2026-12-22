@@ -1201,7 +1201,14 @@ class ChatFixTest(ApiCase):
         self.assertEqual((queued["state"], queued["position"], queued["run_id"]), ("queued", 2, None))
         self.assertEqual(self.notices(session)[-1],
                          f"Queued BUG-{year}-1: it starts when {first['run_id']} ends, after 1 more.")
-        self.assertEqual(self.op("run.drop_fix", {"fix_id": dropped["fix_id"]})["result"]["state"], "dropped")
+        block = "```springer-proposal\n" + json.dumps({"op": "run.drop_fix", "args": {"fix_id": dropped["fix_id"]}})
+        self.daemon.provider.replies = [[{"type": "message", "text": block + "\n```\n"}]]
+        said = self.client.post("/v1/chat", json={"project": "acme", "message": "drop the logo fix", "session_id": session})
+        self.assertIn("event: done", said.text)
+        card = self.get(f"/v1/projects/acme/chats/{session}")["entries"][-1]
+        self.assertEqual(card.get("kind"), "proposal", card)
+        self.assertEqual(self.apply(session, card)["state"], "dropped")
+        self.assertEqual(self.notices(session)[-1], f"Took {dropped['fix_id']} out of the queue.")
         self.op("run.drop_fix", {"fix_id": dropped["fix_id"]}, expect=409)
 
         self.daemon.fixes.tick()

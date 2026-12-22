@@ -317,7 +317,7 @@ Slack is the first notification channel and a full control plane, under the acto
 
 Chat is an agent that answers questions about a project. It can read the checkout the daemon works in and change nothing itself: its tools are Read, Grep, and Glob, it loads no settings file, hook, or MCP server, and files that hold secrets are denied.
 
-It can propose three operations, `backlog.add_bug`, `backlog.add_story`, and `run.fix`. A proposal is written in the reply as a fenced `springer-proposal` block holding the operation and its args. The daemon takes the block out of the text, validates the args against the catalog, and saves a `proposal` entry with a `proposal_id` and a `state` of `open`. A block that names another operation or carries args the schema refuses is saved as a `notice` instead. The person's key decides: POST /v1/chat/proposals applies the operation as the `chat` actor, and the card the person read is its preview, so the key is the confirmation. Nothing is filed by the reply itself.
+It can propose four operations, `backlog.add_bug`, `backlog.add_story`, `run.fix`, and `run.drop_fix`. A proposal is written in the reply as a fenced `springer-proposal` block holding the operation and its args. The daemon takes the block out of the text, validates the args against the catalog, and saves a `proposal` entry with a `proposal_id` and a `state` of `open`. A block that names another operation or carries args the schema refuses is saved as a `notice` instead. The person's key decides: POST /v1/chat/proposals applies the operation as the `chat` actor, and the card the person read is its preview, so the key is the confirmation. Nothing is filed by the reply itself.
 
 A fix the person starts from a card is followed by the conversation that asked. The daemon posts a `notice` there when the fix starts or waits in the queue, when its run opens a pull request (with its link where the host has one), and when the run ends, with what merged. The state block each message opens with lists the fixes queued and in progress, so the agent never proposes one twice.
 
@@ -376,7 +376,7 @@ This section is used to check the contract against what the target README promis
 | Chat | Ask, and read the answer as it is written | POST /v1/chat, GET chats |
 | Chat | The input under every screen, opening the conversation when typed in | GET /v1/projects/{slug}/chats |
 | Chat | File a bug or a feature request from a card | POST /v1/chat/proposals, backlog.add_bug, backlog.add_story |
-| Chat | Start a fix from a card, queued behind a run in progress, and hear its PR | POST /v1/chat/proposals, run.fix, run.drop_fix |
+| Chat | Start a fix from a card, queued behind a run in progress, and hear its PR. Drop a queued one | POST /v1/chat/proposals, run.fix, run.drop_fix |
 | Chat | Attach a screenshot or a log | POST /v1/projects/{slug}/attachments, POST /v1/chat |
 | Chat | Stop a reply | POST /v1/chat/stop |
 | Chat | Earlier conversations | GET chats, GET one conversation |
