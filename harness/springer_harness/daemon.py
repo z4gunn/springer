@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 from .chat.chats import Chats
+from .chat.fixes import Fixes
 from . import cleanup, risk_rules
 from .common import artifact_header, iso, read_json, write_json, write_text
 from .errors import IllegalTransition, InvalidArgs, NotFound
@@ -158,6 +159,7 @@ class Daemon:
         self.degradations = []  # what doctor found missing, shown in the TUI
         self.reconciler = Reconciler(self)
         self.chats = Chats(self)
+        self.fixes = Fixes(self)
         self.announcements = []  # lines for the person's channel, drained by the notifier
 
     # --- projects and runs ---
@@ -395,6 +397,14 @@ class Daemon:
 
     def host_for(self, slug):
         return self.host_named(self.settings(slug)["source_host"])
+
+    def pr_url(self, slug, number):
+        """Where a pull request is read in a browser, or None for a local change."""
+        host = self.host_for(slug)
+        try:
+            return host.pr_url(slug, number) if hasattr(host, "pr_url") else None
+        except Exception:  # noqa: BLE001, a link is a nicety and never fails the caller
+            return None
 
     def save_settings(self, slug, **changes):
         record = self.home.project(slug)
@@ -637,6 +647,10 @@ class Daemon:
                     else:
                         self._tick_errors.pop((slug, run_id), None)
                         self._tick_failures.pop((slug, run_id), None)
+            try:
+                self.fixes.tick()
+            except Exception:  # noqa: BLE001, the queue's defect must not stop the runs
+                traceback.print_exc(file=sys.stderr)
             self.reconcile_all()
             return results
 

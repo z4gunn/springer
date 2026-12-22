@@ -189,7 +189,7 @@ class ChatRequest(BaseModel):
     screen: str | None = Field(default=None, max_length=40)
     about: str | None = Field(default=None, max_length=300)  # what is selected there
     attachments: list[str] = Field(default=[], max_length=10)  # ids from POST /v1/projects/{slug}/attachments
-    intent: Literal["bug", "feature"] | None = None  # /bug or /feature: the person wants to file one
+    intent: Literal["bug", "feature", "fix"] | None = None  # /bug, /feature, or /fix: what the person wants
 
 
 class AttachmentUpload(BaseModel):

@@ -1291,6 +1291,25 @@ class AllScreensTest(TuiCase):
             self.assertEqual([(s["title"], s["work_type"]) for s in self.stories()], [("Export the table to PDF", "feature")])
             self.assertFalse(self.app.query_one("#chat-card").display)
 
+    async def test_a_fix_card_queues_behind_the_run_in_progress_and_says_when_it_starts(self):
+        first = self.daemon.fixes.request("acme", issue="The footer link is broken")
+        self.replies(["The logo is scaled in `src/logo.ts:3`.\n\n" + proposal("run.fix", issue="The logo is blurry")])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"/fix the logo is blurry", "enter")
+            await self.see(pilot, "Start a fix", "The logo is blurry", f"waits for {first['run_id']} to end",
+                           "y queue it", "proposed: start a fix, The logo is blurry  (waiting for you below)")
+            self.assertIn("propose run.fix", self.daemon.provider.conversed[0]["message"])
+            await pilot.press("y")
+            await self.see(pilot, f'Queued "The logo is blurry": it starts when {first["run_id"]} ends.',
+                           "The logo is blurry  (queued)")
+            ops = self.api.state.operations
+            token = ops.apply("cancel-1", "run.cancel", "acme", first["run_id"], {}, None, "tui")["confirm_token"]
+            ops.apply("cancel-1", "run.cancel", "acme", first["run_id"], {}, token, "tui")
+            self.daemon.tick_all()
+            second = self.daemon.fixes.list("acme")[-1]["run_id"]
+            await self.see(pilot, f'Started polish run {second} on "The logo is blurry".', timeout=15)
+
     async def test_a_screenshot_or_a_log_is_attached_and_goes_with_the_message(self):
         log = self.root / "crash log.txt"
         log.write_text("ZeroDivisionError\n")
@@ -1572,6 +1591,8 @@ COVERAGE = {
         (AllScreensTest, "test_the_input_is_under_every_screen_and_typing_opens_the_conversation"),
     ("Chat", "File a bug or a feature request from a card"):
         (AllScreensTest, "test_chat_proposes_a_bug_and_only_a_key_on_its_card_files_it"),
+    ("Chat", "Start a fix from a card, queued behind a run in progress, and hear its PR"):
+        (AllScreensTest, "test_a_fix_card_queues_behind_the_run_in_progress_and_says_when_it_starts"),
     ("Chat", "Attach a screenshot or a log"):
         (AllScreensTest, "test_a_screenshot_or_a_log_is_attached_and_goes_with_the_message"),
     ("Chat", "Stop a reply"): (AllScreensTest, "test_esc_stops_a_reply_and_keeps_what_it_said"),

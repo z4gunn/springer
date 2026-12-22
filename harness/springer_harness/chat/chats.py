@@ -29,7 +29,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 FINISHED = ("done", "cancelled")
 STORY_LIMIT = 40
 RECAP_ENTRIES = 12
-PROPOSABLE = ("backlog.add_bug", "backlog.add_story")
+PROPOSABLE = ("backlog.add_bug", "backlog.add_story", "run.fix")
 PROPOSAL = re.compile(r"```springer-proposal[ \t]*\n(.*?)\n```[ \t]*\n?", re.S)
 UNFINISHED = re.compile(r"```springer-proposal.*\Z", re.S)  # a reply stopped inside one
 SHOWN_PROPOSALS = 6
@@ -38,6 +38,8 @@ INTENTS = {
            "question if you cannot tell what is wrong, then propose backlog.add_bug.",
     "feature": "The person wants to request a feature. Check what the project already does near it, ask at "
                "most one short question if the request is unclear, then propose backlog.add_story.",
+    "fix": "The person wants this fixed. Find where it happens in the code. If an open backlog item is this "
+           "issue, propose run.fix with its id. Otherwise propose run.fix with the issue.",
 }
 
 SYSTEM = """You are the chat agent in Springer, a tool that builds software with a team of AI agents.
@@ -47,11 +49,11 @@ Springer run building it. They read you in a terminal.
 You can read, search, and list files. You cannot edit a file, run a command, or change the
 run, the backlog, or a pull request yourself.
 
-You can propose two changes: filing a bug, and filing a feature request. A proposal is a
-card the person reads and applies with a key. Nothing is filed until they do, and the
-daemon tells them when it is. So never write that you filed, added, or created anything:
-write that you propose it, and that y on the card files it. Propose with one fenced block
-per item, after your text:
+You can propose three changes: filing a bug, filing a feature request, and starting a fix.
+A proposal is a card the person reads and applies with a key. Nothing happens until they
+do, and the daemon tells them when it does. So never write that you filed, added, created,
+started, or fixed anything: write that you propose it, and that y on the card does it.
+Propose with one fenced block per item, after your text:
 
 ```springer-proposal
 {"op": "backlog.add_bug", "args": {"title": "...", "description": "...", "severity": "medium", "attachments": []}}
@@ -62,13 +64,19 @@ per item, after your text:
   read before you name them. severity is critical, high, medium, or low.
 - backlog.add_story: a feature request, with title and description (who wants it, what it
   does, and how the person would know it works). No severity.
+- run.fix: a polish run, where the team writes the fix, reviews it, and opens a pull
+  request. Give story_ids, the open backlog items to fix, or issue, one issue in the
+  person's words followed by what you found (files as path:line), never both. Prefer the
+  ids when the items are filed. A run already in progress makes the fix wait in the
+  queue, and the card says so.
 - attachments lists the ids of attached files that show the problem, such as A-1f2e3d4c.
 - Propose only when the person asks to file something, or agrees when you offer.
-  Never propose an item already open in the backlog: name it instead.
+  Never propose an item already open in the backlog: name it instead. Propose run.fix only
+  when the person asks for a fix or agrees when you offer, never for an item in fixes.
 
-For any other change (code, a fix, a pull request, a run), say in one line that chat cannot
-do it yet, then name the screen that can: backlog (k) burns down open items with B, run (r)
-answers gates, pauses, and cancels, projects (p) starts a polish run on one issue.
+For any other change (code, a pull request, a gate, pausing or cancelling a run), say in one
+line that chat cannot do it, then name the screen that can: run (r) answers gates, pauses,
+and cancels, backlog (k) reorders and closes items.
 
 Files the person attached are listed under Attached, by id and path. Read an image or a log
 before you say anything about it.
@@ -338,9 +346,18 @@ class Chats:
                 ops.apply(op_id, proposal["op"], slug, None, raw, first["confirm_token"], "chat")
             result = outcome["result"]
             self._add(slug, session_id, "decided", proposal_id=proposal_id, state="applied", args=raw, result=result)
-            what = "bug" if proposal["op"] == "backlog.add_bug" else "feature request"
-            self._add(slug, session_id, "notice", text=f"Filed {what} {result['story_id']}: {raw['title']}")
+            if proposal["op"] == "run.fix":
+                self.daemon.fixes.follow(slug, result["fix_id"], session_id)  # it says where the fix is
+            else:
+                what = "bug" if proposal["op"] == "backlog.add_bug" else "feature request"
+                self._add(slug, session_id, "notice", text=f"Filed {what} {result['story_id']}: {raw['title']}")
             return {"proposal_id": proposal_id, "state": "applied", "result": result}
+
+    def tell(self, slug, session_id, text, error=False, **extra):
+        """A notice from the daemon, such as a fix's pull request. A conversation that is
+        gone is skipped."""
+        if self._meta_path(slug, session_id).exists():
+            self._add(slug, session_id, "notice", text=text, **({"error": True} if error else {}), **extra)
 
     def _recap(self, slug, session_id):
         said = [e for e in self._entries(slug, session_id) if e["kind"] in ("you", "chat")][:-1]
@@ -370,9 +387,15 @@ class Chats:
             state["backlog"] = {"closed": len(stories) - len(is_open), "open": len(is_open), "open_stories": [
                 f"{s['story_id']} {_clip(s.get('title'), 100)}" + (" (deferred)" if f.get("deferred") else "")
                 for f, s in is_open[:STORY_LIMIT]]}
+        fixes = [{"fix_id": f["fix_id"], "state": f["state"], "run_id": f["run_id"],
+                  "what": ", ".join(f["story_ids"]) or _clip(f["issue"], 100)}
+                 for f in self.daemon.fixes.list(slug) if f["state"] in ("queued", "started")]
+        state["fixes"] = fixes or None
         if session_id and self._meta_path(slug, session_id).exists():
             mine = self.proposals(slug, session_id)[-SHOWN_PROPOSALS:]
-            state["your_proposals"] = [{"proposal_id": p["proposal_id"], "op": p["op"], "title": p["args"]["title"],
+            state["your_proposals"] = [{"proposal_id": p["proposal_id"], "op": p["op"],
+                                        "title": p["args"].get("title") or _clip(p["args"].get("issue"), 100)
+                                        or ", ".join(p["args"].get("story_ids") or ()),
                                         "state": p["state"], **({"story_id": p["result"]["story_id"]}
                                                                 if p.get("result") else {})} for p in mine] or None
         block = json.dumps({k: v for k, v in state.items() if v is not None}, indent=1).replace("</", "<\\/")

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..chat.attachments import Attachments
 from ..check.critique import critique
@@ -166,6 +166,21 @@ class AddStory(Args):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=8000)
     attachments: list[str] = Field(default=[], max_length=10)
+
+
+class RunFix(Args):
+    issue: str | None = Field(default=None, max_length=4000)  # one issue in the person's words
+    story_ids: list[str] = Field(default=[], max_length=20)  # or open backlog items by id
+
+    @model_validator(mode="after")
+    def _one(self):
+        if bool((self.issue or "").strip()) == bool(self.story_ids):
+            raise ValueError("a fix is one issue in your own words, or open backlog items by id")
+        return self
+
+
+class FixRef(Args):
+    fix_id: str = Field(min_length=1, max_length=40)
 
 
 class AnswerUnknown(Args):
@@ -527,6 +542,14 @@ def add_story(c):
     return {"story_id": c.backlog.add_story(c.args.title, c.args.description, _attachments(c))}
 
 
+def run_fix(c):
+    return c.daemon.fixes.request(c.project, c.args.issue, c.args.story_ids)
+
+
+def drop_fix(c):
+    return c.daemon.fixes.drop(c.project, c.args.fix_id)
+
+
 def answer_unknown(c):
     c.backlog.answer_unknown(c.args.unknown_id, c.args.answer)
     return {}
@@ -617,6 +640,9 @@ CATALOG = {op.type: op for op in [
     Operation("brief.dismiss_recommendation", NoArgs, dismiss_recommendation, "Hides the go or no-go banner."),
     Operation("run.start", RunStart, run_start, "Commits the brief and opens the run.",
               confirm=True, confirm_rule="yes", status="accepted"),
+    Operation("run.fix", RunFix, run_fix, "Starts a polish run on one issue or on open backlog items, or queues it "
+              "until the run in progress ends.", confirm=True, confirm_rule="yes", status="accepted"),
+    Operation("run.drop_fix", FixRef, drop_fix, "Takes a fix out of the queue before it starts."),
     Operation("run.pause", RunPause, noop, "Stops claiming and dispatching. In-flight sessions finish and Check still runs.",
               scope="run"),
     Operation("run.resume", NoArgs, noop, "Clears the pause.", scope="run"),

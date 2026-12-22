@@ -381,7 +381,8 @@
               {
                 "enum": [
                   "bug",
-                  "feature"
+                  "feature",
+                  "fix"
                 ],
                 "type": "string"
               },

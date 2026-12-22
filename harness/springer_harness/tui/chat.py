@@ -36,6 +36,7 @@ COMMANDS = {
     "/sessions": "open an earlier conversation",
     "/bug": "file a bug: describe it, and attach a screenshot",
     "/feature": "request a feature",
+    "/fix": "get a problem fixed: chat proposes a polish run, which opens a PR",
     "/attach": "attach a file by its path: an image, or text such as a log",
     "/model": "haiku, sonnet, or opus, for this conversation",
     "/stop": "stop the reply being written",
@@ -44,10 +45,11 @@ COMMANDS = {
 QUIT_WORDS = {"q", "quit", "exit", "/q", "/quit", "/exit"}
 EMPTY = ("Ask about the code, the run, or the backlog. For example:\n\n"
          "  How does sign-in work here?\n  Why is the run waiting?\n  What is left above the MVP line?\n\n"
-         "Chat reads the project. It files a bug or a feature request when you confirm its card,\n"
-         "and ctrl+v attaches a screenshot. /help lists the rest.")
-HELP = ("Chat answers from the project's files and the run's records. It files a bug or a feature request\n"
-        "when you confirm its card, and changes nothing else: not a file, a run, or a pull request.\n\n"
+         "Chat reads the project. It files a bug or a feature request, or starts a fix, when you\n"
+         "confirm its card, and ctrl+v attaches a screenshot. /help lists the rest.")
+HELP = ("Chat answers from the project's files and the run's records. When you confirm its card, it files\n"
+        "a bug or a feature request, or starts a fix: a polish run that writes the change and opens a PR,\n"
+        "and waits in a queue while another run is in progress. Chat changes nothing else itself.\n\n"
         + "\n".join(f"  {name:10} {what}" for name, what in COMMANDS.items())
         + "\n\n  enter      send\n  ctrl+j     new line\n  ctrl+v     attach the image on the clipboard\n"
           "             (dragging a file in, or pasting its path, attaches it too)\n"
@@ -55,7 +57,8 @@ HELP = ("Chat answers from the project's files and the run's records. It files a
           "  tab        to the card chat proposed, and back\n  ctrl+o     show or fold what was read\n"
           "  page up    scroll back, page down forward\n  esc        stop the reply, or leave chat when there is none")
 UNREAD = object()  # no project is named this, so the next load reads the conversation again
-CARD_TITLES = {"backlog.add_bug": "File a bug", "backlog.add_story": "Request a feature"}
+CARD_TITLES = {"backlog.add_bug": "File a bug", "backlog.add_story": "Request a feature", "run.fix": "Start a fix"}
+CARD_VERBS = {"backlog.add_bug": "file it", "backlog.add_story": "file it", "run.fix": "start it"}
 PROPOSAL_START = "```springer-proposal"
 PICTURED = 200  # the entries drawn when a conversation opens, newest kept
 VERBS = {"Read": ("read", "file"), "Grep": ("ran", "search"), "Glob": ("listed", "pattern")}
@@ -113,12 +116,25 @@ def pasted_files(text):
     return paths or None
 
 
+def card_title(args):
+    """What a card is about, in one line: a title, or a fix's items or issue."""
+    if args.get("title"):
+        return args["title"]
+    if args.get("story_ids"):
+        return ", ".join(args["story_ids"])
+    issue = next((line.strip() for line in (args.get("issue") or "").splitlines() if line.strip()), "")
+    return issue if len(issue) <= 80 else issue[:80] + "…"
+
+
 def proposed_line(entry):
-    said = {"open": "waiting for you below", "applied": "filed", "dismissed": "dismissed"}[entry["state"]]
-    if entry.get("result"):
-        said = f"filed as {entry['result']['story_id']}"
+    said = {"open": "waiting for you below", "applied": "done", "dismissed": "dismissed"}[entry["state"]]
+    result = entry.get("result") or {}
+    if result.get("story_id"):
+        said = f"filed as {result['story_id']}"
+    elif result.get("fix_id"):
+        said = f"started {result['run_id']}" if result.get("run_id") else "queued"
     return join(paint(f"proposed: {CARD_TITLES.get(entry['op'], entry['op']).lower()}, ", "dim"),
-                paint(entry["args"]["title"], "text"), paint(f"  ({said})", "dim"))
+                paint(card_title(entry["args"]), "text"), paint(f"  ({said})", "dim"))
 
 
 class ChatInput(TextArea):
@@ -273,15 +289,26 @@ class ProposalCard(Static, can_focus=True):
             head.append(paint(f"  {args['severity']}", "text"))
         if self.waiting > 1:
             head.append(paint(f"  1 of {self.waiting}", "dim"))
-        body = [join(*head), paint(args["title"], "text", bold=True)]
-        description = args.get("description", "").strip().splitlines()
+        pane = self.screen.query_one(ChatPane)
+        if proposal["op"] == "run.fix":
+            body = [join(*head)]
+            if args.get("story_ids"):
+                body.append(paint("fixes " + ", ".join(args["story_ids"]), "text", bold=True))
+            running = pane.running
+            body.append(paint(f"waits for {running} to end, then a polish run writes it and opens a PR" if running
+                              else "a polish run writes it and opens a PR", "dim"))
+            description = (args.get("issue") or "").strip().splitlines()
+        else:
+            body = [join(*head), paint(args["title"], "text", bold=True)]
+            description = args.get("description", "").strip().splitlines()
         body += [paint(line, "stone") for line in description[:8]]
         if len(description) > 8:
             body.append(paint(f"… {len(description) - 8} more lines, e shows them", "dim"))
-        attached = self.screen.query_one(ChatPane).names(args.get("attachments") or [])
+        attached = pane.names(args.get("attachments") or [])
         if attached:
             body.append(paint("attaches " + ", ".join(attached), "dim"))
-        hint = keys(("y", "file it"), ("e", "edit"), ("n", "dismiss"), ("tab", "back to typing")) if focused \
+        verb = "queue it" if proposal["op"] == "run.fix" and pane.running else CARD_VERBS.get(proposal["op"], "apply it")
+        hint = keys(("y", verb), ("e", "edit"), ("n", "dismiss"), ("tab", "back to typing")) if focused \
             else keys(("tab", "to this card"))
         self.update(lines([*body, paint(""), hint]))
 
@@ -318,6 +345,13 @@ class ProposalDialog(Dialog):
         args = self.proposal["args"]
         with Vertical(classes="dialog wide"):
             yield Static(CARD_TITLES.get(self.proposal["op"], self.proposal["op"]), classes="dialog-title", markup=False)
+            if self.proposal["op"] == "run.fix":
+                if args.get("story_ids"):
+                    yield Input(" ".join(args["story_ids"]), id="card-items", placeholder="backlog item ids")
+                else:
+                    yield TextArea(args.get("issue") or "", id="dialog-editor")
+                yield Static(keys(("tab", "next field"), ("ctrl+s", "start it"), ("esc", "cancel")), classes="hint")
+                return
             yield Input(args["title"], id="card-title", placeholder="one specific sentence")
             if "severity" in args:
                 yield Select([(s, s) for s in ("critical", "high", "medium", "low")], value=args["severity"],
@@ -326,12 +360,26 @@ class ProposalDialog(Dialog):
             yield Static(keys(("tab", "next field"), ("ctrl+s", "file it"), ("esc", "cancel")), classes="hint")
 
     def action_save(self):
+        if self.proposal["op"] == "run.fix":
+            self._save_fix()
+            return
         args = {**self.proposal["args"], "title": self.query_one("#card-title", Input).value.strip(),
                 "description": self.query_one("#dialog-editor", TextArea).text.strip()}
         if "severity" in args:
             args["severity"] = self.query_one("#card-severity", Select).value
         if not args["title"]:
             self.app.notify("Give it a title first.")
+            return
+        self.dismiss(args)
+
+    def _save_fix(self):
+        if self.proposal["args"].get("story_ids"):
+            items = self.query_one("#card-items", Input).value.replace(",", " ").split()
+            args = {"issue": None, "story_ids": items}
+        else:
+            args = {"issue": self.query_one("#dialog-editor", TextArea).text.strip() or None, "story_ids": []}
+        if not (args["issue"] or args["story_ids"]):
+            self.app.notify("Say what to fix first.")
             return
         self.dismiss(args)
 
@@ -373,6 +421,7 @@ class ChatPane(Pane):
         self.attached = []  # files attached to the message being written
         self.known = {}  # attachment id: its name, for a card that names one
         self.cards = []  # proposals waiting for the person's key
+        self.running = None  # the run a fix card would wait for, read while one is shown
         self._send_on_load = False  # enter was pressed before the conversation was read
         self._drawn = 0  # entries on screen
         self._reply = None  # the worker following a reply
@@ -421,10 +470,25 @@ class ChatPane(Pane):
             await self._open(found[0] if found else None)
             if self._send_on_load:
                 self.submit()
-        elif self.session and self.session["busy"] and self._reply is None:
-            await self._refetch()  # a reply another client asked for, or one this screen left
+        elif self.session and self._reply is None:
+            # A reply another client asked for, one this screen left, or the daemon's
+            # notice, such as the PR a fix opened.
+            await self._refetch()
+        await self._read_running()
         await self._needs_you()
         self._status()
+
+    async def _read_running(self):
+        """A fix card says whether it starts now or waits, so the active run is read
+        while one is shown."""
+        if not any(c["op"] == "run.fix" for c in self.cards):
+            return
+        project = await self.client.get(f"/v1/projects/{self.project}")
+        running = (project.get("active_run") or {}).get("run_id")
+        if running != self.running:
+            self.running = running
+            card = self.query_one(ProposalCard)
+            card.show(card.proposal, card.waiting)
 
     async def _open(self, session):
         self._forget()
@@ -591,7 +655,7 @@ class ChatPane(Pane):
     def complete(self):
         matches = self._matches()
         if matches:
-            self.input.text = matches[0] + (" " if matches[0] in ("/model", "/bug", "/feature", "/attach") else "")
+            self.input.text = matches[0] + (" " if matches[0] in ("/model", "/bug", "/feature", "/fix", "/attach") else "")
             self.input.move_cursor(self.input.document.end)
         elif self.cards:
             self.query_one(ProposalCard).focus()
@@ -624,7 +688,13 @@ class ChatPane(Pane):
             "project": self.project, "session_id": session, "proposal_id": proposal["proposal_id"], "action": action,
             "args": args})
         if decided["state"] == "applied":
-            self.app.notify(f"Filed {decided['result']['story_id']}.")
+            result = decided["result"]
+            if result.get("story_id"):
+                self.app.notify(f"Filed {result['story_id']}.")
+            elif result.get("run_id"):
+                self.app.notify(f"Started {result['run_id']}.")
+            else:
+                self.app.notify(f"Queued behind {result.get('waits_for') or 'the run in progress'}.")
             self.app.mark_dirty()
         if self.session and self.session["session_id"] == session:
             await self._refetch()
@@ -709,7 +779,7 @@ class ChatPane(Pane):
             self._send_on_load = True  # it goes to the conversation being read
             return
         command = text.split()[0]
-        intent = {"/bug": "bug", "/feature": "feature"}.get(command)
+        intent = {"/bug": "bug", "/feature": "feature", "/fix": "fix"}.get(command)
         if intent and len(text.split()) > 1 and self.project and not self.busy:
             self.input.text = ""
             self._reply = self.app.spawn(self._send(text[len(command):].strip(), intent))
@@ -745,8 +815,9 @@ class ChatPane(Pane):
                 found = await self.client.get(f"/v1/projects/{self.project}/chats") if picked else []
                 await self._open(next((s for s in found if s["session_id"] == picked), None))
             self.focus_main()
-        elif command in ("/bug", "/feature"):
-            what = "what is wrong, and where" if command == "/bug" else "what you want, and who it is for"
+        elif command in ("/bug", "/feature", "/fix"):
+            what = {"/bug": "what is wrong, and where", "/feature": "what you want, and who it is for",
+                    "/fix": "what is wrong, or the backlog item's id"}[command]
             await self._note(f"Write {what} after {command}. ctrl+v attaches a screenshot first.")
         elif command == "/model":
             if args and args[0].lower() in TIERS:
@@ -812,6 +883,7 @@ class ChatPane(Pane):
                 self._reply = None
                 self._status()
         await self._refetch()
+        await self._read_running()
 
     async def _live_passage(self, text):
         self._live_tools = None

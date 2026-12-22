@@ -281,6 +281,8 @@ The catalog is the closed list of writes in v1, and `GET /v1/operations/catalog`
 | brief.run_discovery | `sections` (list, or all) | Yes | Dispatches Discovery against the named sections. Returns accepted |
 | brief.dismiss_recommendation | none | No | Hides the go or no-go banner |
 | run.start | `base_version`, `lane` (build, polish), `issue` | Yes | Commits the brief and opens the run. A build fails with critique_errors while an error stands. A polish run needs `issue`, the one change in the person's words, and the brief is its context rather than a gate. Every pinned ruling carries into the run brief. Returns accepted |
+| run.fix | `issue` or `story_ids` | Yes | Starts a polish run on one issue in the person's words, or a burndown over the named open items, with no brief check. While the project has a run in progress the fix waits in the project's queue instead, and the daemon's tick starts the first one waiting once that run ends. Returns accepted, with `fix_id`, `state` of started or queued, `run_id` once started, and `position` and `waits_for` while queued |
+| run.drop_fix | `fix_id` | No | Takes a queued fix out of the queue. A started fix is a run, and run.cancel ends it |
 | run.pause | `reason` | No | Stops claiming and dispatching. In-flight sessions finish and Check still runs |
 | run.resume | none | No | Clears the pause |
 | run.cancel | none | Yes | Cancels every unfinished unit, closes its gates, and ends the run, so a new one can start. Open PRs stay open |
@@ -315,13 +317,15 @@ Slack is the first notification channel and a full control plane, under the acto
 
 Chat is an agent that answers questions about a project. It can read the checkout the daemon works in and change nothing itself: its tools are Read, Grep, and Glob, it loads no settings file, hook, or MCP server, and files that hold secrets are denied.
 
-It can propose two operations, `backlog.add_bug` and `backlog.add_story`. A proposal is written in the reply as a fenced `springer-proposal` block holding the operation and its args. The daemon takes the block out of the text, validates the args against the catalog, and saves a `proposal` entry with a `proposal_id` and a `state` of `open`. A block that names another operation or carries args the schema refuses is saved as a `notice` instead. The person's key decides: POST /v1/chat/proposals applies the operation as the `chat` actor, and the card the person read is its preview, so the key is the confirmation. Nothing is filed by the reply itself.
+It can propose three operations, `backlog.add_bug`, `backlog.add_story`, and `run.fix`. A proposal is written in the reply as a fenced `springer-proposal` block holding the operation and its args. The daemon takes the block out of the text, validates the args against the catalog, and saves a `proposal` entry with a `proposal_id` and a `state` of `open`. A block that names another operation or carries args the schema refuses is saved as a `notice` instead. The person's key decides: POST /v1/chat/proposals applies the operation as the `chat` actor, and the card the person read is its preview, so the key is the confirmation. Nothing is filed by the reply itself.
+
+A fix the person starts from a card is followed by the conversation that asked. The daemon posts a `notice` there when the fix starts or waits in the queue, when its run opens a pull request (with its link where the host has one), and when the run ends, with what merged. The state block each message opens with lists the fixes queued and in progress, so the agent never proposes one twice.
 
 A person can attach images (PNG, JPEG, GIF, WebP, up to 10 MB) and text files such as logs (up to 1 MB). They are kept in the project's `runs/_attachments/`, which the run store's ignore rules keep out of git, so a screenshot never reaches the repository. A message lists its attachments by id and path, and the agent reads them there. An item filed with attachments records their paths, and a session building it is given the folder and told the files in its brief.
 
 | Endpoint | Returns |
 |----------|---------|
-| POST /v1/chat | Sends `message` in `project` and streams the reply as SSE. A null `session_id` starts a conversation. `model` is haiku, sonnet, or opus, and stays with the conversation. `run_id`, `screen`, and `about` say what the person has in front of them. `attachments` lists attachment ids, and `intent` of bug or feature asks for a proposal |
+| POST /v1/chat | Sends `message` in `project` and streams the reply as SSE. A null `session_id` starts a conversation. `model` is haiku, sonnet, or opus, and stays with the conversation. `run_id`, `screen`, and `about` say what the person has in front of them. `attachments` lists attachment ids, and `intent` of bug, feature, or fix asks for a proposal |
 | POST /v1/chat/stop | Stops the reply being written in `session_id` and keeps what it said. `stopped` is false when there was none |
 | POST /v1/chat/proposals | Decides `proposal_id` in `session_id`: `apply` runs its operation, with `args` when the person edited the card, and `dismiss` files nothing. A proposal already decided returns illegal_transition |
 | POST /v1/projects/{slug}/attachments | Keeps a file sent as `name` and base64 `data`, and returns its `attachment_id`, `kind`, `bytes`, and `path`. A file chat cannot read returns invalid_args |
@@ -372,6 +376,7 @@ This section is used to check the contract against what the target README promis
 | Chat | Ask, and read the answer as it is written | POST /v1/chat, GET chats |
 | Chat | The input under every screen, opening the conversation when typed in | GET /v1/projects/{slug}/chats |
 | Chat | File a bug or a feature request from a card | POST /v1/chat/proposals, backlog.add_bug, backlog.add_story |
+| Chat | Start a fix from a card, queued behind a run in progress, and hear its PR | POST /v1/chat/proposals, run.fix, run.drop_fix |
 | Chat | Attach a screenshot or a log | POST /v1/projects/{slug}/attachments, POST /v1/chat |
 | Chat | Stop a reply | POST /v1/chat/stop |
 | Chat | Earlier conversations | GET chats, GET one conversation |

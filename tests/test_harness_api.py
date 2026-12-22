@@ -872,6 +872,19 @@ class OperationCatalogTest(ApiCase):
                          [{"name": "shot.png", "path": shot["path"], "kind": "png"}])
         self.assertEqual(found[story["result"]["story_id"]]["work_type"], "feature")
 
+    def test_run_fix_starts_a_polish_run_or_queues_it(self):
+        started = self.confirmed("run.fix", {"issue": "The footer link is broken"})["result"]
+        self.assertEqual(self.daemon.run_brief("acme", started["run_id"])["content"]["lane"], "polish")
+        queued = self.confirmed("run.fix", {"issue": "The logo is blurry"})["result"]
+        self.assertEqual((queued["state"], queued["waits_for"]), ("queued", started["run_id"]))
+
+    def test_run_drop_fix_takes_a_queued_fix_out(self):
+        started = self.confirmed("run.fix", {"issue": "The footer link is broken"})["result"]
+        queued = self.confirmed("run.fix", {"issue": "The logo is blurry"})["result"]
+        self.assertEqual(self.op("run.drop_fix", {"fix_id": queued["fix_id"]})["result"]["state"], "dropped")
+        self.op("run.drop_fix", {"fix_id": started["fix_id"]}, expect=409)
+        self.op("run.drop_fix", {"fix_id": "X-000000"}, expect=404)
+
     def test_backlog_answer_unknown(self):
         run_id = self.run_started()
         self.op("backlog.answer_unknown", {"unknown_id": "UK-1", "answer": "EUR"}, run_id=run_id)
@@ -991,6 +1004,8 @@ COVERAGE = {
     "backlog.restore_feature": "test_backlog_defer_and_restore_keep_the_feature_in_the_graph",
     "backlog.reorder": "test_backlog_reorder_refuses_to_break_a_dependency", "backlog.add_bug": "test_backlog_add_bug",
     "backlog.add_story": "test_backlog_add_story_and_attachments_need_no_run",
+    "run.fix": "test_run_fix_starts_a_polish_run_or_queues_it",
+    "run.drop_fix": "test_run_drop_fix_takes_a_queued_fix_out",
     "backlog.answer_unknown": "test_backlog_answer_unknown",
     "backlog.close_story": "test_backlog_close_and_reopen_a_story",
     "backlog.reopen_story": "test_backlog_close_and_reopen_a_story",
@@ -1127,6 +1142,92 @@ class ChatActorTest(ApiCase):
             self.ops().apply(op_id(), "gate.answer", "acme", run_id, args, first["confirm_token"], "chat")
         self.assertEqual(caught.exception.code, "not_allowed_for_actor")
         self.assertIsNone(self.daemon.engine("acme", run_id).gates.get(gate_id)["content"]["response"])
+
+
+class ChatFixTest(ApiCase):
+    """A fix asked for in chat is a polish run now, or a place in the queue, and the
+    conversation that asked hears its pull request and how it ended."""
+
+    def ask(self, args, message="fix it"):
+        block = "```springer-proposal\n" + json.dumps({"op": "run.fix", "args": args}) + "\n```\n"
+        self.daemon.provider.replies = [[{"type": "message", "text": "It is in the footer.\n" + block}]]
+        self.assertIn("event: done", self.client.post("/v1/chat", json={"project": "acme", "message": message}).text)
+        session = self.get("/v1/projects/acme/chats")[0]["session_id"]
+        return session, self.get(f"/v1/projects/acme/chats/{session}")["entries"][-1]
+
+    def apply(self, session, card):
+        response = self.client.post("/v1/chat/proposals", json={
+            "project": "acme", "session_id": session, "proposal_id": card["proposal_id"], "action": "apply"})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["result"]
+
+    def notices(self, session):
+        return [e["text"] for e in self.get(f"/v1/projects/acme/chats/{session}")["entries"] if e["kind"] == "notice"]
+
+    def test_a_fix_starts_a_polish_run_and_its_pr_comes_back_to_the_conversation(self):
+        session, card = self.ask({"issue": "The footer link is broken on the About page"})
+        self.assertEqual((card["kind"], card["op"]), ("proposal", "run.fix"))
+        self.assertEqual(self.daemon.run_ids("acme"), [], "nothing starts until the person says so")
+        result = self.apply(session, card)
+        run_id = result["run_id"]
+        brief = self.daemon.run_brief("acme", run_id)["content"]
+        self.assertEqual((result["state"], brief["lane"], brief["issue"]),
+                         ("started", "polish", "The footer link is broken on the About page"))
+        self.assertEqual(self.notices(session)[-1],
+                         f'Started polish run {run_id} on "The footer link is broken on the About page".')
+        audit = self.daemon.home.audit_lines()[-1]
+        self.assertEqual((audit["type"], audit["actor"]), ("run.fix", "chat"))
+
+        engine = self.daemon.engine("acme", run_id)
+        engine.units.create({"unit_id": "U-0001", "agent": "spgr-agent-frontend-developer"})
+        engine.units.save({**engine.units.state("U-0001"), "pr": {"number": 7, "branch": "fix/footer", "base": "main"}})
+        self.daemon.fixes.tick()
+        self.daemon.fixes.tick()
+        self.assertEqual(self.notices(session)[-1], f"{run_id} opened PR #7: https://example.invalid/pull/7",
+                         "once, however many ticks see it")
+        self.confirmed("run.cancel", {}, run_id=run_id)
+        self.daemon.fixes.tick()
+        self.assertEqual(self.notices(session)[-1], f"{run_id} ended with nothing merged: 1 unit cancelled.")
+        self.assertEqual(self.daemon.fixes.list("acme")[-1]["state"], "ended")
+
+    def test_a_fix_asked_for_during_a_run_waits_its_turn(self):
+        first = self.confirmed("run.fix", {"issue": "The footer link is broken"})["result"]
+        self.assertEqual(first["state"], "started")
+        dropped = self.confirmed("run.fix", {"issue": "The logo is blurry"})["result"]
+        self.assertEqual((dropped["state"], dropped["position"], dropped["waits_for"]), ("queued", 1, first["run_id"]))
+        year = time.strftime("%Y", time.gmtime())
+        session, card = self.ask({"story_ids": [f"BUG-{year}-1"]}, "fix the footer bug too")
+        queued = self.apply(session, card)
+        self.assertEqual((queued["state"], queued["position"], queued["run_id"]), ("queued", 2, None))
+        self.assertEqual(self.notices(session)[-1],
+                         f"Queued BUG-{year}-1: it starts when {first['run_id']} ends, after 1 more.")
+        self.assertEqual(self.op("run.drop_fix", {"fix_id": dropped["fix_id"]})["result"]["state"], "dropped")
+        self.op("run.drop_fix", {"fix_id": dropped["fix_id"]}, expect=409)
+
+        self.daemon.fixes.tick()
+        self.assertEqual(len(self.daemon.run_ids("acme")), 1, "the run in progress holds the queue")
+        self.confirmed("run.cancel", {}, run_id=first["run_id"])
+        self.tick()
+        started = self.daemon.fixes.list("acme")
+        mine = next(f for f in started if f["fix_id"] == queued["fix_id"])
+        self.assertEqual(mine["state"], "started")
+        brief = self.daemon.run_brief("acme", mine["run_id"])["content"]
+        self.assertEqual(brief["story_ids"], [f"BUG-{year}-1"])
+        self.assertEqual(self.notices(session)[-1], f"Started polish run {mine['run_id']} on BUG-{year}-1.")
+
+    def test_a_fix_is_an_issue_or_open_items_never_both(self):
+        session, card = self.ask({"issue": "x", "story_ids": ["BUG-1"]})
+        self.assertEqual(card["kind"], "notice")
+        self.assertIn("a fix is one issue in your own words, or open backlog items by id", card["text"])
+        self.op("run.fix", {}, expect=400)
+        self.confirmed("run.fix", {"issue": "The footer link is broken"})
+        self.confirmed("run.cancel", {}, run_id=self.daemon.run_ids("acme")[0])
+        year = time.strftime("%Y", time.gmtime())
+        BacklogStore(self.project_path).close_story(f"BUG-{year}-1", "person", "2026-12-22T00:00:00Z")
+        args = {"story_ids": [f"BUG-{year}-1"]}
+        token = self.op("run.fix", args)["confirm_token"]
+        refused = self.op("run.fix", args, token=token, expect=409)
+        self.assertIn("closed already", refused["error"]["message"])
 
 
 class ContractDriftTest(ApiCase):
