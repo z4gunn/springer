@@ -56,6 +56,68 @@
         "title": "ActiveRun",
         "type": "object"
       },
+      "AttachmentUpload": {
+        "properties": {
+          "data": {
+            "maxLength": 14500000,
+            "minLength": 1,
+            "title": "Data",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "data"
+        ],
+        "title": "AttachmentUpload",
+        "type": "object"
+      },
+      "AttachmentView": {
+        "properties": {
+          "attachment_id": {
+            "title": "Attachment Id",
+            "type": "string"
+          },
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "png",
+              "jpeg",
+              "gif",
+              "webp",
+              "text"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "name",
+          "kind",
+          "bytes",
+          "path"
+        ],
+        "title": "AttachmentView",
+        "type": "object"
+      },
       "BacklogView": {
         "additionalProperties": true,
         "properties": {
@@ -212,6 +274,85 @@
         "title": "CatalogEntry",
         "type": "object"
       },
+      "ChatDecided": {
+        "properties": {
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "state": {
+            "enum": [
+              "applied",
+              "dismissed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "state",
+          "result"
+        ],
+        "title": "ChatDecided",
+        "type": "object"
+      },
+      "ChatDecision": {
+        "properties": {
+          "action": {
+            "enum": [
+              "apply",
+              "dismiss"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "args": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Args"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "proposal_id": {
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "session_id",
+          "proposal_id",
+          "action"
+        ],
+        "title": "ChatDecision",
+        "type": "object"
+      },
       "ChatRequest": {
         "properties": {
           "about": {
@@ -225,6 +366,30 @@
               }
             ],
             "title": "About"
+          },
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Attachments",
+            "type": "array"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bug",
+                  "feature"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
           },
           "message": {
             "maxLength": 20000,
@@ -1348,6 +1513,62 @@
         "summary": "Chat"
       }
     },
+    "/v1/chat/proposals": {
+      "post": {
+        "operationId": "chat_decide_v1_chat_proposals_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDecided"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Chat Decide"
+      }
+    },
     "/v1/chat/stop": {
       "post": {
         "operationId": "chat_stop_v1_chat_stop_post",
@@ -1721,6 +1942,71 @@
           }
         },
         "summary": "Project"
+      }
+    },
+    "/v1/projects/{slug}/attachments": {
+      "post": {
+        "operationId": "attach_v1_projects__slug__attachments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Attach"
       }
     },
     "/v1/projects/{slug}/brief": {

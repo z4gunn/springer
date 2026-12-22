@@ -3,18 +3,24 @@ answers. Conversations live under the daemon's home, in chat/<project>/, so they
 part of the repository.
 
 A turn runs on its own thread and is saved as it goes. A client that closes mid-reply
-loses nothing, and reads the rest when it opens the conversation again."""
+loses nothing, and reads the rest when it opens the conversation again.
 
+The agent changes nothing itself. It can propose filing a bug or a feature request, which
+the person sees as a card and applies with a key, through the same operations as a click."""
+
+import hashlib
 import json
 import re
 import secrets
 import subprocess
 import threading
-from pathlib import Path
+
+from pydantic import ValidationError
 
 from ..common import iso, read_json, write_json
 from ..errors import IllegalTransition, InvalidArgs, NotFound
 from ..state.backlog import BacklogStore
+from .attachments import Attachments, describe
 
 MODELS = ("haiku", "sonnet", "opus")
 DEFAULT_MODEL = "sonnet"
@@ -23,16 +29,49 @@ SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
 FINISHED = ("done", "cancelled")
 STORY_LIMIT = 40
 RECAP_ENTRIES = 12
+PROPOSABLE = ("backlog.add_bug", "backlog.add_story")
+PROPOSAL = re.compile(r"```springer-proposal[ \t]*\n(.*?)\n```[ \t]*\n?", re.S)
+UNFINISHED = re.compile(r"```springer-proposal.*\Z", re.S)  # a reply stopped inside one
+SHOWN_PROPOSALS = 6
+INTENTS = {
+    "bug": "The person wants to file a bug. Find where it happens in the code, ask at most one short "
+           "question if you cannot tell what is wrong, then propose backlog.add_bug.",
+    "feature": "The person wants to request a feature. Check what the project already does near it, ask at "
+               "most one short question if the request is unclear, then propose backlog.add_story.",
+}
 
 SYSTEM = """You are the chat agent in Springer, a tool that builds software with a team of AI agents.
 You answer a person's questions about the project in your working directory and about the
 Springer run building it. They read you in a terminal.
 
 You can read, search, and list files. You cannot edit a file, run a command, or change the
-run, the backlog, or a pull request, and nothing you write does so. Never say you did, or
-that you will. When they ask for a change, say in one line that chat cannot do it yet, then
-name the screen that can: backlog (k) adds a bug with + and burns down open items with B,
-run (r) answers gates, pauses, and cancels, projects (p) starts a polish run on one issue.
+run, the backlog, or a pull request yourself.
+
+You can propose two changes: filing a bug, and filing a feature request. A proposal is a
+card the person reads and applies with a key. Nothing is filed until they do, and the
+daemon tells them when it is. So never write that you filed, added, or created anything:
+write that you propose it, and that y on the card files it. Propose with one fenced block
+per item, after your text:
+
+```springer-proposal
+{"op": "backlog.add_bug", "args": {"title": "...", "description": "...", "severity": "medium", "attachments": []}}
+```
+
+- backlog.add_bug: title is one specific sentence. description says what happens, what
+  should happen instead, the steps to see it, and the files likely at fault as path:line,
+  read before you name them. severity is critical, high, medium, or low.
+- backlog.add_story: a feature request, with title and description (who wants it, what it
+  does, and how the person would know it works). No severity.
+- attachments lists the ids of attached files that show the problem, such as A-1f2e3d4c.
+- Propose only when the person asks to file something, or agrees when you offer.
+  Never propose an item already open in the backlog: name it instead.
+
+For any other change (code, a fix, a pull request, a run), say in one line that chat cannot
+do it yet, then name the screen that can: backlog (k) burns down open items with B, run (r)
+answers gates, pauses, and cancels, projects (p) starts a polish run on one issue.
+
+Files the person attached are listed under Attached, by id and path. Read an image or a log
+before you say anything about it.
 
 How to answer:
 - Lead with the answer. Keep it short, and use a list or a table only when it helps.
@@ -102,8 +141,16 @@ class Chats:
         return {**self._view(self._load(slug, session_id)), "entries": self._entries(slug, session_id)}
 
     def _entries(self, slug, session_id):
+        """What was said, with each proposal carrying its latest decision."""
         path = self._meta_path(slug, session_id).with_suffix(".jsonl")
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+        lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+        cards = {e["proposal_id"]: e for e in lines if e["kind"] == "proposal"}
+        for decided in (e for e in lines if e["kind"] == "decided"):
+            card = cards.get(decided["proposal_id"])
+            if card is not None:
+                card.update(state=decided["state"], decided_at=decided["at"],
+                            **{k: decided[k] for k in ("args", "result") if k in decided})
+        return [e for e in lines if e["kind"] != "decided"]
 
     def _add(self, slug, session_id, kind, **entry):
         path = self._meta_path(slug, session_id).with_suffix(".jsonl")
@@ -112,10 +159,12 @@ class Chats:
 
     # --- a turn ---
 
-    def send(self, slug, message, session_id=None, model=None, run_id=None, screen=None, about=None):
+    def send(self, slug, message, session_id=None, model=None, run_id=None, screen=None, about=None,
+             attachments=(), intent=None):
         """Start the reply to a message. Returns the session id and the turn to follow."""
         if not message.strip():
             raise InvalidArgs("There is no message to send.")
+        attached = Attachments(self.daemon.project_path(slug)).resolve(attachments)
         if not hasattr(self.daemon.provider, "converse"):
             raise IllegalTransition(f"The {self.daemon.provider.name} coding agent does not support chat.")
         if session_id:
@@ -131,12 +180,20 @@ class Chats:
             self.turns[(slug, session_id)] = turn
         try:
             meta.update(model=model or meta["model"], used=self.daemon.now(), updated_at=iso(self.daemon.now()))
-            state, commit = self._state(slug, run_id, screen, about)
+            state, commit = self._state(slug, run_id, screen, about, session_id)
             self._folder(slug).mkdir(parents=True, exist_ok=True, mode=0o700)
             write_json(self._meta_path(slug, session_id), meta)
-            self._add(slug, session_id, "you", text=message, **({"about": about} if about else {}))
+            self._add(slug, session_id, "you", text=message, **({"about": about} if about else {}),
+                      **({"attachments": [{k: a[k] for k in ("attachment_id", "name")} for a in attached]} if attached else {}),
+                      **({"intent": intent} if intent else {}))
             turn.put("session", **self._view(meta))
-            threading.Thread(target=self._run, args=(slug, meta, turn, f"{state}\n\n{message}", commit), daemon=True,
+            asked = [state]
+            if attached:
+                asked.append("Attached:\n" + "\n".join(f"- {describe(a)}" for a in attached))
+            if intent:
+                asked.append(INTENTS[intent])
+            asked.append(message)
+            threading.Thread(target=self._run, args=(slug, meta, turn, "\n\n".join(asked), commit), daemon=True,
                              name=f"chat-{session_id}").start()
         except BaseException:
             self.turns.pop((slug, session_id), None)
@@ -204,7 +261,7 @@ class Chats:
                     partial += event["text"]
                     turn.put("text", text=event["text"])
                 elif kind == "message":
-                    self._add(slug, session_id, "chat", text=event["text"], commit=commit)
+                    self._said(slug, session_id, event["text"], commit)
                     partial = ""
                     meta["conversation"] = started
                 elif kind == "tool":
@@ -217,10 +274,73 @@ class Chats:
                     result = event
         finally:
             limit.cancel()
+        partial = UNFINISHED.sub("", PROPOSAL.sub("", partial))  # a stopped reply proposes nothing
         if partial.strip():
             self._add(slug, session_id, "chat", text=partial, commit=commit)
         meta["cost_usd"] = round(meta["cost_usd"] + (result.get("cost") or 0), 4)
         return result
+
+    def _said(self, slug, session_id, text, commit):
+        """A finished message: its text, then a card for each proposal it carries. A
+        proposal that names an operation chat may not propose, or args its schema refuses,
+        is shown as a notice and never as a card."""
+        from ..api.operations import CATALOG  # the API imports this module
+
+        blocks = PROPOSAL.findall(text)
+        text = PROPOSAL.sub("", text).strip()
+        if text:
+            self._add(slug, session_id, "chat", text=text, commit=commit)
+        for block in blocks:
+            try:
+                try:
+                    raw = json.loads(block)
+                    op, args = raw["op"], raw.get("args") or {}
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    raise ValueError("the proposal was not written as the operation and its args") from None
+                if op not in PROPOSABLE:
+                    raise ValueError(f"chat may not propose {op}")
+                try:
+                    args = CATALOG[op].args.model_validate(args).model_dump()
+                except ValidationError as exc:
+                    raise ValueError("; ".join(f"{'.'.join(map(str, e['loc'])) or 'args'} {e['msg'].lower()}"
+                                               for e in exc.errors())) from None
+                Attachments(self.daemon.project_path(slug)).resolve(args.get("attachments") or ())
+            except (ValueError, InvalidArgs) as exc:
+                self._add(slug, session_id, "notice", error=True,
+                          text=f"Chat proposed a change it could not make: {_clip(exc, 300)}")
+                continue
+            self._add(slug, session_id, "proposal", proposal_id=f"P-{secrets.token_hex(3)}", op=op, args=args,
+                      state="open")
+
+    def proposals(self, slug, session_id):
+        return [e for e in self._entries(slug, session_id) if e["kind"] == "proposal"]
+
+    def decide(self, slug, session_id, proposal_id, action, args=None):
+        """Apply or dismiss a proposal: the person's key on its card. Applying runs the
+        operation as the chat actor, and the card the person read is its preview, so the
+        confirmation is their key. args, when given, are the card as the person edited it."""
+        self._load(slug, session_id)
+        with self.lock:
+            proposal = next((p for p in self.proposals(slug, session_id) if p["proposal_id"] == proposal_id), None)
+            if proposal is None:
+                raise NotFound(f"no proposal {proposal_id}")
+            if proposal["state"] != "open":
+                raise IllegalTransition(f"{proposal_id} is already {proposal['state']}.")
+            if action == "dismiss":
+                self._add(slug, session_id, "decided", proposal_id=proposal_id, state="dismissed")
+                return {"proposal_id": proposal_id, "state": "dismissed", "result": None}
+            raw = args if args is not None else proposal["args"]
+            op_id = "chat-{}-{}-{}".format(session_id, proposal_id,
+                                           hashlib.sha256(json.dumps(raw, sort_keys=True).encode()).hexdigest()[:10])
+            ops = self.daemon.operations
+            first = ops.apply(op_id, proposal["op"], slug, None, raw, None, "chat")
+            outcome = first if first["status"] != "needs_confirmation" else \
+                ops.apply(op_id, proposal["op"], slug, None, raw, first["confirm_token"], "chat")
+            result = outcome["result"]
+            self._add(slug, session_id, "decided", proposal_id=proposal_id, state="applied", args=raw, result=result)
+            what = "bug" if proposal["op"] == "backlog.add_bug" else "feature request"
+            self._add(slug, session_id, "notice", text=f"Filed {what} {result['story_id']}: {raw['title']}")
+            return {"proposal_id": proposal_id, "state": "applied", "result": result}
 
     def _recap(self, slug, session_id):
         said = [e for e in self._entries(slug, session_id) if e["kind"] in ("you", "chat")][:-1]
@@ -229,7 +349,7 @@ class Chats:
 
     # --- what the agent is told ---
 
-    def _state(self, slug, run_id, screen, about):
+    def _state(self, slug, run_id, screen, about, session_id=None):
         """The state block a message opens with, and the commit the answer reads from."""
         path = self.daemon.project_path(slug)
 
@@ -250,6 +370,11 @@ class Chats:
             state["backlog"] = {"closed": len(stories) - len(is_open), "open": len(is_open), "open_stories": [
                 f"{s['story_id']} {_clip(s.get('title'), 100)}" + (" (deferred)" if f.get("deferred") else "")
                 for f, s in is_open[:STORY_LIMIT]]}
+        if session_id and self._meta_path(slug, session_id).exists():
+            mine = self.proposals(slug, session_id)[-SHOWN_PROPOSALS:]
+            state["your_proposals"] = [{"proposal_id": p["proposal_id"], "op": p["op"], "title": p["args"]["title"],
+                                        "state": p["state"], **({"story_id": p["result"]["story_id"]}
+                                                                if p.get("result") else {})} for p in mine] or None
         block = json.dumps({k: v for k, v in state.items() if v is not None}, indent=1).replace("</", "<\\/")
         return f"<springer_state>\n{block}\n</springer_state>", commit
 

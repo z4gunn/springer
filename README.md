@@ -217,7 +217,7 @@ The editable install runs the harness from your checkout, so `git pull` updates 
 
 ### Start your first project
 
-Run `springer` from any directory. It starts the daemon when none is running and opens the TUI. The chat input sits under every screen. Press `/` to put the cursor in it and ask about the code, the run, or the backlog, and the conversation opens at the first character. `esc` goes back. Chat reads the project and changes nothing.
+Run `springer` from any directory. It starts the daemon when none is running and opens the TUI. The chat input sits under every screen. Press `/` to put the cursor in it and ask about the code, the run, or the backlog, and the conversation opens at the first character. `esc` goes back. Chat reads the project, and files a bug or a feature request only when you confirm the card it proposes. `ctrl+v` attaches a screenshot from the clipboard, and dragging a file in attaches it. Attachments stay on your machine and out of git.
 
 | Key | Pane | What you do there |
 |-----|------|-------------------|
@@ -225,7 +225,7 @@ Run `springer` from any directory. It starts the daemon when none is running and
 | `b` | Brief | Describe the product in your own words, set its facts with `f` (surfaces, accounts, payments, autonomy, daily cost cap, pinned decisions), then `s` starts a run |
 | `k` | Backlog | The epic, feature, and story tree the run works through. `+` files a bug, `d` defers an item, `o` opens its pull request |
 | `r` | Run | Units in flight, what each one costs, and the open gates. A gate is answered here with a number key |
-| `/` | Chat | Ask about the run in plain words |
+| `/` | Chat | Ask about the run in plain words. `/bug` and `/feature` file one from a card you confirm |
 
 `q` asks before it quits. The daemon keeps running without the TUI.
 

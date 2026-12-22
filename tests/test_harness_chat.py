@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -10,7 +11,11 @@ from pathlib import Path
 from harness_support import git_project
 from test_harness_claude_code import FakeBinCase, install
 
+from springer_harness.api.operations import Operations
+from springer_harness.chat.attachments import Attachments
 from springer_harness.common import read_json
+from springer_harness.daemon import ignore_run_store
+from springer_harness.scheduler.engine import attachments_note
 from springer_harness.daemon import Daemon
 from springer_harness.errors import IllegalTransition, InvalidArgs, NotFound
 from springer_harness.providers.claude_code import ClaudeCodeProvider
@@ -189,3 +194,125 @@ class ClaudeChatTest(FakeBinCase, ChatCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def proposal(op, **args):
+    return "```springer-proposal\n" + json.dumps({"op": op, "args": args}) + "\n```\n"
+
+
+class AttachmentsTest(ChatCase):
+    def setUp(self):
+        self.daemon_with(MockProvider())
+        self.store = Attachments(self.project)
+
+    def test_an_image_or_a_text_file_is_kept_where_git_ignores_it(self):
+        shot = self.store.save("Screen Shot 1.png", PNG)
+        log = self.store.save("crash.log", b"Traceback\nZeroDivisionError\n")
+        self.assertEqual((shot["kind"], shot["name"], log["kind"]), ("png", "Screen-Shot-1.png", "text"))
+        self.assertTrue(shot["path"].startswith("runs/_attachments/A-"))
+        self.assertEqual((self.project / log["path"]).read_text(), "Traceback\nZeroDivisionError\n")
+        self.assertEqual(self.store.get(shot["attachment_id"]), shot)
+        ignore_run_store(self.project)
+        ignored = subprocess.run(["git", "-C", str(self.project), "check-ignore", shot["path"]], capture_output=True)
+        self.assertEqual(ignored.returncode, 0, "a screenshot never reaches the repository")
+
+    def test_what_chat_cannot_read_is_refused(self):
+        for name, data, why in (("a.zip", b"PK\x03\x04", "Chat takes images"), ("a.txt", b"\0\1\2", "not text"),
+                                ("e.png", b"", "empty"), ("big.log", b"x" * (1024 * 1024 + 1), "over 1 MB"),
+                                ("big.png", PNG + b"\0" * (10 * 1024 * 1024), "over 10 MB")):
+            with self.subTest(name), self.assertRaisesRegex(InvalidArgs, why):
+                self.store.save(name, data)
+        for bad in ("A-00000000", "../etc", "A-1"):
+            with self.subTest(bad), self.assertRaises(InvalidArgs):
+                self.store.resolve([bad])
+
+
+class ProposalTest(ChatCase):
+    def setUp(self):
+        self.provider = MockProvider()
+        self.daemon_with(self.provider)
+        self.daemon.operations = Operations(self.daemon)
+
+    def reply(self, text):
+        self.provider.replies = [[{"type": "text", "text": text}, {"type": "message", "text": text}]]
+
+    def test_a_proposal_is_a_card_and_only_the_persons_key_files_it(self):
+        shot = Attachments(self.project).save("shot.png", PNG)
+        self.reply("It drops the second page (`src/a.ts:48`).\n\n" + proposal(
+            "backlog.add_bug", title="Export drops rows after page one", description="Steps...", severity="high",
+            attachments=[shot["attachment_id"]]))
+        session_id, turn = self.chats.send("acme", "the export drops rows, file it", attachments=[shot["attachment_id"]],
+                                           intent="bug")
+        wait(turn)
+        asked = self.provider.conversed[0]["message"]
+        self.assertIn(f"- {shot['attachment_id']}: {shot['path']} (image", asked)
+        self.assertIn("propose backlog.add_bug", asked)
+        entries = self.chats.get("acme", session_id)["entries"]
+        self.assertEqual([e["kind"] for e in entries], ["you", "chat", "proposal"])
+        self.assertEqual(entries[0]["attachments"], [{"attachment_id": shot["attachment_id"], "name": "shot.png"}])
+        self.assertNotIn("springer-proposal", entries[1]["text"], "the block is a card, not text")
+        card = entries[2]
+        self.assertEqual((card["op"], card["state"], card["args"]["severity"]), ("backlog.add_bug", "open", "high"))
+        self.assertIsNone(BacklogStore(self.project).load(), "nothing is filed until the person says so")
+
+        decided = self.chats.decide("acme", session_id, card["proposal_id"], "apply")
+        self.assertEqual(decided["state"], "applied")
+        story = BacklogStore(self.project).story(BacklogStore(self.project).load(), decided["result"]["story_id"])
+        self.assertEqual((story["title"], story["severity"], story["attachments"]),
+                         ("Export drops rows after page one", "high", [{"name": "shot.png", "path": shot["path"],
+                                                                         "kind": "png"}]))
+        entries = self.chats.get("acme", session_id)["entries"]
+        self.assertEqual((entries[2]["state"], entries[-1]["text"]),
+                         ("applied", f"Filed bug {decided['result']['story_id']}: Export drops rows after page one"))
+        audit = self.daemon.home.audit_lines()[-1]
+        self.assertEqual((audit["type"], audit["actor"]), ("backlog.add_bug", "chat"))
+        with self.assertRaisesRegex(IllegalTransition, "already applied"):
+            self.chats.decide("acme", session_id, card["proposal_id"], "apply")
+
+        self.reply("Noted.")
+        wait(self.chats.send("acme", "thanks", session_id)[1])
+        self.assertIn(f'"story_id": "{decided["result"]["story_id"]}"', self.provider.conversed[-1]["message"],
+                      "the agent learns its proposal was filed")
+
+    def test_an_edited_card_files_what_the_person_wrote_and_a_dismissed_one_files_nothing(self):
+        self.reply(proposal("backlog.add_story", title="Export to PDF", description="Who wants it...") +
+                   proposal("backlog.add_bug", title="Typo on the sign-in page"))
+        session_id, turn = self.chats.send("acme", "file these")
+        wait(turn)
+        story_card, bug_card = [e for e in self.chats.get("acme", session_id)["entries"] if e["kind"] == "proposal"]
+        decided = self.chats.decide("acme", session_id, story_card["proposal_id"], "apply",
+                                    {"title": "Export the table to PDF", "description": "Edited.", "attachments": []})
+        backlog = BacklogStore(self.project)
+        story = backlog.story(backlog.load(), decided["result"]["story_id"])
+        self.assertTrue(story["story_id"].startswith("FEAT-"))
+        self.assertEqual((story["title"], story["work_type"]), ("Export the table to PDF", "feature"))
+        self.assertEqual(self.chats.decide("acme", session_id, bug_card["proposal_id"], "dismiss")["state"], "dismissed")
+        self.assertEqual([s["story_id"] for f in backlog.features(backlog.load()) for s in f["stories"]],
+                         [story["story_id"]])
+
+    def test_a_proposal_chat_may_not_make_is_a_notice_and_never_a_card(self):
+        self.reply("Here.\n" + proposal("run.cancel") + proposal("backlog.add_bug", title="")
+                   + proposal("backlog.add_bug", title="x", attachments=["A-00000000"])
+                   + "```springer-proposal\nnot json\n```\n")
+        session_id, turn = self.chats.send("acme", "cancel the run")
+        wait(turn)
+        kinds = [(e["kind"], e.get("text", "")[:42]) for e in self.chats.get("acme", session_id)["entries"]]
+        self.assertEqual(kinds[1:], [("chat", "Here.")] + [("notice", "Chat proposed a change it could not make: ")] * 4)
+
+    def test_a_stopped_reply_proposes_nothing(self):
+        self.provider.replies = [[{"type": "text", "text": "Filing.\n```springer-proposal\n{\"op\": "}, {"type": "wait"}]]
+        session_id, turn = self.chats.send("acme", "file it")
+        time.sleep(0.2)
+        self.chats.stop("acme", session_id)
+        wait(turn)
+        self.assertEqual(self.said(session_id), [("you", "file it"), ("chat", "Filing.\n"), ("notice", "Stopped.")])
+
+    def test_a_session_building_an_item_is_given_its_attachments(self):
+        shot = Attachments(self.project).save("shot.png", PNG)
+        story_id = BacklogStore(self.project).add_bug("Broken", "", "high", [shot])
+        note = attachments_note(self.project, [story_id])
+        self.assertIn(f"- {story_id}: {self.project / shot['path']} (png)", note)
+        self.assertEqual(attachments_note(self.project, ["BUG-1999-1"]), "")

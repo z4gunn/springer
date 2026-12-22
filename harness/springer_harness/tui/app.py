@@ -62,6 +62,10 @@ class SpringerApp(App):
     .chat-row MarkdownTableContent > .header { color: %(dim)s; }
     .chat-row MarkdownTableContent > .markdown-table--header { color: %(dim)s; }
     #chat-needs-you { height: 1; padding: 0 2; display: none; }
+    #chat-card { height: auto; max-height: 16; margin: 0 2 1 2; padding: 0 1; border-left: thick %(you_bar)s;
+                 background: %(card)s; display: none; }
+    #chat-card:focus { background: %(selected)s; }
+    #chat-attached { height: 1; padding: 0 2; display: none; }
     #chat-commands { height: auto; padding: 0 4; display: none; }
     #chat-bar { height: auto; }
     #prompt { height: auto; border-top: solid %(border)s; border-bottom: solid %(border)s; padding: 0 2; }

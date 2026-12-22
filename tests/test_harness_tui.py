@@ -34,6 +34,9 @@ if HAVE_TUI:
     from springer_harness.providers.secrets import MemorySecrets
     from springer_harness.state.brief import BriefStore
     from springer_harness.tui.app import LOST, SpringerApp
+    from springer_harness.tui.chat import ChatPane, ProposalDialog
+    from springer_harness.state.backlog import BacklogStore
+    from textual import events
     from springer_harness.tui.client import ApiClient
     from springer_harness.check.critique import critique, parse_flows, parse_users
     from springer_harness.tui import items
@@ -43,6 +46,11 @@ if HAVE_TUI:
     from textual.widgets import Select
 
 WAIT = object()
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def proposal(op, **args):
+    return "```springer-proposal\n" + json.dumps({"op": op, "args": args}) + "\n```\n"
 GOOD = {"Problem": "Freelancers lose track of invoices.", "Users": "- Fran: a freelancer",
         "Core flows": "### Send an invoice\nWho: Fran\nTrigger: The work is done.\n1. Write it\nOutcome: Sent.\nCritical: yes\n",
         "Non-goals": "None yet.", "Success criteria": "One invoice sent."}
@@ -1234,6 +1242,85 @@ class AllScreensTest(TuiCase):
             self.app._refreshing = False
             await self.until(pilot, lambda: box.text == "for acme")
 
+    def stories(self):
+        backlog = BacklogStore(self.project)
+        return [s for f in backlog.features(backlog.load() or {"epics": []}) for s in f["stories"]]
+
+    async def test_chat_proposes_a_bug_and_only_a_key_on_its_card_files_it(self):
+        self.replies(["It drops page two (`src/a.ts:48`).\n\n" + proposal(
+            "backlog.add_bug", title="Export drops rows after page one", description="Steps:\n1. Export", severity="high")])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"/bug the export drops rows", "enter")
+            await self.see(pilot, "File a bug  high", "Export drops rows after page one", "1. Export", "y file it",
+                           "proposed: file a bug, Export drops rows after page one  (waiting for you below)")
+            self.assertNotIn("springer-proposal", self.text())
+            self.assertIn("propose backlog.add_bug", self.daemon.provider.conversed[0]["message"])
+            self.assertEqual(self.stories(), [], "nothing is filed by the reply")
+            card = self.app.query_one("#chat-card")
+            self.assertTrue(card.has_focus, "the card takes the keys when nothing is being typed")
+            await pilot.press("tab")
+            self.assertTrue(self.app.query_one("#chat", TextArea).has_focus)
+            await pilot.press(*"yes")
+            await pilot.pause(0.2)
+            self.assertEqual((self.app.query_one("#chat", TextArea).text, self.stories()), ("yes", []),
+                             "y typed in a message files nothing")
+            await pilot.press("tab")
+            await self.see(pilot, "tab back to typing")
+            await pilot.press("y")
+            await self.see(pilot, "Filed bug BUG-", "Export drops rows after page one  (filed as BUG-")
+            self.assertEqual([(s["title"], s["severity"]) for s in self.stories()],
+                             [("Export drops rows after page one", "high")])
+            await self.until(pilot, lambda: not card.display)
+            self.assertTrue(self.app.query_one("#chat", TextArea).has_focus)
+
+    async def test_a_card_can_be_edited_before_it_is_filed_or_dismissed(self):
+        self.replies([proposal("backlog.add_story", title="Export to PDF", description="Who wants it")
+                      + proposal("backlog.add_bug", title="Typo on sign in", severity="low")])
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            await pilot.press(*"file these", "enter")
+            await self.see(pilot, "Request a feature", "Export to PDF", "1 of 2")
+            await pilot.press("e")
+            await self.dialog(pilot, ProposalDialog)
+            self.app.screen.query_one("#card-title", Input).value = "Export the table to PDF"
+            await pilot.press("ctrl+s")
+            await self.see(pilot, "Filed feature request FEAT-", "File a bug  low", "Typo on sign in")
+            await pilot.press("n")
+            await self.see(pilot, "Typo on sign in  (dismissed)")
+            self.assertEqual([(s["title"], s["work_type"]) for s in self.stories()], [("Export the table to PDF", "feature")])
+            self.assertFalse(self.app.query_one("#chat-card").display)
+
+    async def test_a_screenshot_or_a_log_is_attached_and_goes_with_the_message(self):
+        log = self.root / "crash log.txt"
+        log.write_text("ZeroDivisionError\n")
+        ChatPane.read_clipboard = staticmethod(lambda: PNG)
+        self.addCleanup(setattr, ChatPane, "read_clipboard", staticmethod(lambda: None))
+        async with self.app.run_test(size=self.SIZE) as pilot:
+            await self.chat(pilot)
+            box = self.app.query_one("#chat", TextArea)
+            await pilot.press("ctrl+v")
+            await self.see(pilot, "attached  clipboard-1.png")
+            self.app.post_message(events.Paste(str(log).replace(" ", "\\ ")))  # as a terminal pastes
+            await self.see(pilot, "attached  clipboard-1.png  ·  crash-log.txt")
+            self.assertEqual(box.text, "", "a pasted path attaches the file and is not typed")
+            await pilot.press(*"/attach /no/such/file.png", "enter")
+            await self.see(pilot, "Name a file after /attach")
+            self.app.post_message(events.Paste("just some words"))
+            await self.until(pilot, lambda: box.text == "just some words")
+            box.text = ""
+            await pilot.press("backspace")
+            await self.until(pilot, lambda: "crash-log.txt" not in self.text())
+            await pilot.press(*"what is this", "enter")
+            await self.see(pilot, "attached clipboard-1.png", "This is the mock coding agent")
+            asked = self.daemon.provider.conversed[0]["message"]
+            self.assertRegex(asked, r"Attached:\n- A-[0-9a-f]{8}: runs/_attachments/A-[0-9a-f]{8}-clipboard-1.png \(image")
+            self.assertNotIn("crash", asked)
+            self.assertFalse(self.app.query_one("#chat-attached").display)
+            ChatPane.read_clipboard = staticmethod(lambda: None)
+            await pilot.press("ctrl+v")
+            await self.see(pilot, "There is no image on the clipboard.")
+
     async def test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from(self):
         self.replies(["First answer."], ["Second answer."])
         async with self.app.run_test(size=self.SIZE) as pilot:
@@ -1483,6 +1570,10 @@ COVERAGE = {
     ("Chat", "Ask, and read the answer as it is written"): (AllScreensTest, "test_chat"),
     ("Chat", "The input under every screen, opening the conversation when typed in"):
         (AllScreensTest, "test_the_input_is_under_every_screen_and_typing_opens_the_conversation"),
+    ("Chat", "File a bug or a feature request from a card"):
+        (AllScreensTest, "test_chat_proposes_a_bug_and_only_a_key_on_its_card_files_it"),
+    ("Chat", "Attach a screenshot or a log"):
+        (AllScreensTest, "test_a_screenshot_or_a_log_is_attached_and_goes_with_the_message"),
     ("Chat", "Stop a reply"): (AllScreensTest, "test_esc_stops_a_reply_and_keeps_what_it_said"),
     ("Chat", "Earlier conversations"):
         (AllScreensTest, "test_chat_remembers_the_conversation_the_draft_and_the_screen_it_came_from"),

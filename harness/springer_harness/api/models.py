@@ -188,6 +188,35 @@ class ChatRequest(BaseModel):
     run_id: str | None = None  # the run on screen, else the active one
     screen: str | None = Field(default=None, max_length=40)
     about: str | None = Field(default=None, max_length=300)  # what is selected there
+    attachments: list[str] = Field(default=[], max_length=10)  # ids from POST /v1/projects/{slug}/attachments
+    intent: Literal["bug", "feature"] | None = None  # /bug or /feature: the person wants to file one
+
+
+class AttachmentUpload(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    data: str = Field(min_length=1, max_length=14_500_000)  # base64, 10 MB of image at most
+
+
+class AttachmentView(BaseModel):
+    attachment_id: str
+    name: str
+    kind: Literal["png", "jpeg", "gif", "webp", "text"]
+    bytes: int
+    path: str  # relative to the project root
+
+
+class ChatDecision(BaseModel):
+    project: str
+    session_id: str
+    proposal_id: str
+    action: Literal["apply", "dismiss"]
+    args: dict | None = None  # the proposal as the person edited it, else as proposed
+
+
+class ChatDecided(BaseModel):
+    proposal_id: str
+    state: Literal["applied", "dismissed"]
+    result: dict | None
 
 
 class ChatStop(BaseModel):

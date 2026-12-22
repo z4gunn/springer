@@ -76,6 +76,7 @@ RUN_STORE_IGNORES = (
     "# --- Springer run store: working state. The daemon commits each run's records when it ends ---",
     "runs/_dashboard/", "runs/*/units/", "runs/*/plan/", "runs/*/release/", "runs/*/events.jsonl",
     "runs/*/run-state.json", "runs/*/unit-keys.json", "runs/*/.lock",
+    "runs/_attachments/",
 )
 
 
