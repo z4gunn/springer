@@ -172,6 +172,10 @@ class BitbucketSourceHost(GitRemoteHost):
 
     # --- pull requests ---
 
+    def pr_url(self, project, number):
+        found = parse_origin(origin_of(self.project_path_of(project)))
+        return "https://bitbucket.org/{}/{}/pull-requests/{}".format(*found, number) if found else None
+
     def pr_state(self, project, number):
         return {"OPEN": "open", "MERGED": "merged", "DECLINED": "closed",
                 "SUPERSEDED": "closed"}.get(self._pr(project, number).get("state"), "open")

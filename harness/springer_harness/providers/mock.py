@@ -188,6 +188,9 @@ class MockSourceHost:
     def reopen(self, project, number):
         self.reopened = [*getattr(self, "reopened", []), number]
 
+    def pr_url(self, project, number):
+        return f"https://example.invalid/pull/{number}"
+
     def open_pr(self, project, branch, base, title, body):
         self.opened = [*getattr(self, "opened", []), (branch, base, title)]
         return f"https://example.invalid/pull/{len(self.opened)}"

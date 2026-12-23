@@ -17,6 +17,7 @@ TOOL_INSTALL_FAULT = "a tool install step failed before anything was checked"
 # the change broke fails there too.
 TOOL_INSTALL_STEP = re.compile(r"^(install|set ?up|download|fetch)\b", re.I)
 PROJECT_INSTALL_STEP = re.compile(r"dependenc|\bdeps\b|packages|\bnpm\b|\bpnpm\b|\byarn\b|node_modules|\bpip\b|poetry", re.I)
+ORIGIN = re.compile(r"github\.com[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
 
 
 # How long a conflict GitHub reports, but a local merge-tree of the same tips does not,
@@ -45,6 +46,12 @@ class GitHubSourceHost(GitRemoteHost):
     def pr_state(self, project, number):
         state = json.loads(self._gh(project, "pr", "view", str(number), "--json", "state"))["state"]
         return {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}.get(state, "open")
+
+    def pr_url(self, project, number):
+        """Read from the origin remote, so a link costs no call to GitHub."""
+        found = _run(["git", "remote", "get-url", "origin"], self.project_path_of(project))
+        match = ORIGIN.search(found.stdout.strip()) if found.returncode == 0 else None
+        return f"https://github.com/{match.group(1)}/{match.group(2)}/pull/{number}" if match else None
 
     def open_pr(self, project, branch, base, title, body):
         """Open a pull request the daemon made itself (e.g. a run prune). Returns its URL."""
